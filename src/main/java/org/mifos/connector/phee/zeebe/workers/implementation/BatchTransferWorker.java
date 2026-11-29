@@ -111,7 +111,7 @@ public class BatchTransferWorker extends BaseWorker {
 
             byte[] bytes = fileTransferService.downloadFileAsStream((String) variables.get(FILE_NAME), bucketName);
             String csvData = new String(bytes, StandardCharsets.UTF_8);
-            List<Transaction> transactionList = parseCSVDataToList(csvData);
+            List<Transaction> transactionList = parseCsv(csvMapper, csvData);
             String rootDirectory = System.getProperty("user.dir");
 
             // Create the file path using the root directory and file name
@@ -273,10 +273,6 @@ public class BatchTransferWorker extends BaseWorker {
                     .append(transaction.getNote()).append("\n");
         }
         return stringBuilder.toString();
-    }
-
-    private List<Transaction> parseCSVDataToList(String csvData) throws IOException {
-        return parseCsv(csvMapper, csvData);
     }
 
     /**
