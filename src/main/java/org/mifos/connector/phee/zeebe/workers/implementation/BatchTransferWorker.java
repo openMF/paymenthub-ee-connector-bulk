@@ -125,6 +125,7 @@ public class BatchTransferWorker extends BaseWorker {
                     variables.put(INIT_BATCH_TRANSFER_SUCCESS, true);
                     // the batch summary and detail are read for the batch this hand-off created (PHEE-412)
                     variables.put(DESTINATION_BATCH_ID, batchId);
+                    variables.put(DESTINATION_TENANT, debulkingDfspId);
                     logger.info("Source batchId: {}", variables.get(BATCH_ID));
                     logger.info("Destination batchId: {}", batchId);
                 }

@@ -49,6 +49,8 @@ public class ZeebeVariables {
     public static final String BATCH_ID = "batchId";
     /** The batch connector-bulk's hand-off created in bulk-processor: its summary and detail are read (PHEE-412). */
     public static final String DESTINATION_BATCH_ID = "destinationBatchId";
+    /** The tenant the hand-off created that batch under: the debulking DFSP (PHEE-412). */
+    public static final String DESTINATION_TENANT = "destinationTenant";
 
     public static final String WAIT_TIMER = "waitTimer";
 

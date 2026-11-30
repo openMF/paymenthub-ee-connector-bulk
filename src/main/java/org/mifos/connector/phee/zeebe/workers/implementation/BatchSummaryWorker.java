@@ -5,7 +5,6 @@ import org.mifos.connector.phee.config.OperationsAppTokens;
 import org.mifos.connector.phee.schema.BatchDTO;
 import org.mifos.connector.phee.zeebe.workers.BaseWorker;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -18,9 +17,9 @@ import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.Map;
+import java.util.Optional;
 
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_ID;
-import static org.mifos.connector.phee.zeebe.ZeebeVariables.DESTINATION_BATCH_ID;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_SUMMARY_SUCCESS;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.COMPLETED_AMOUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.COMPLETED_TRANSACTION;
@@ -50,8 +49,8 @@ public class BatchSummaryWorker extends BaseWorker {
     @Autowired
     private OperationsAppTokens operationsAppTokens;
 
+    /** The verifying RestTemplate: this call carries the tenant's token (PHEE-412). */
     @Autowired
-    @Qualifier("trustAllRestTemplate")
     private RestTemplate restTemplate;
 
     @Override
@@ -61,10 +60,19 @@ public class BatchSummaryWorker extends BaseWorker {
             Map<String, Object> variables = job.getVariablesAsMap();
             int currentRetryCount = (int) variables.getOrDefault(CURRENT_RETRY_COUNT, 1);
 
-            // the batch the hand-off created, when there is one: its figures are the transfers' (PHEE-412)
-            String batchId = variables.get(DESTINATION_BATCH_ID) != null ? variables.get(DESTINATION_BATCH_ID).toString()
-                    : requiredVariable(variables, BATCH_ID);
-            SummaryResponse summary = callApi(batchId, requiredVariable(variables, TENANT_ID));
+            Optional<DestinationBatch> destination = DestinationBatch.of(variables);
+            if (destination.isEmpty()) {
+                // the hand-off didn't start: nothing to summarise, and no point retrying
+                variables.put(BATCH_SUMMARY_SUCCESS, false);
+                variables.put(MAX_RETRY_COUNT, maxRetryCount);
+                variables.put(CURRENT_RETRY_COUNT, maxRetryCount + 1);
+                variables.put(ERROR_CODE, NO_DESTINATION_BATCH);
+                variables.put(ERROR_DESCRIPTION, "No destination batch: the hand-off to bulk-processor did not start");
+                client.newCompleteCommand(job.getKey()).variables(variables).send();
+                return;
+            }
+            String batchId = destination.get().batchId();
+            SummaryResponse summary = callApi(batchId, destination.get().tenant());
             BatchDTO batchDTO = summary.batch();
             logger.info("Batch Summary: {}", objectMapper.writeValueAsString(batchDTO));
 
@@ -105,6 +113,7 @@ public class BatchSummaryWorker extends BaseWorker {
     }
 
     static final String NO_SUMMARY = "BATCH_SUMMARY_EMPTY";
+    static final String NO_DESTINATION_BATCH = "NO_DESTINATION_BATCH";
     static final String SUMMARY_CALL_FAILED = "BATCH_SUMMARY_CALL_FAILED";
 
     public SummaryResponse callApi(String batchId, String tenant) {

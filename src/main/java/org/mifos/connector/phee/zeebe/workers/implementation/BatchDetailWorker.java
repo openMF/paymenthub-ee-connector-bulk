@@ -1,31 +1,17 @@
 package org.mifos.connector.phee.zeebe.workers.implementation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.camel.Exchange;
 import org.apache.camel.support.DefaultExchange;
 import org.mifos.connector.phee.camel.routes.RouteId;
-import org.mifos.connector.phee.schema.BatchDetailResponse;
-import org.mifos.connector.phee.schema.Transaction;
-import org.mifos.connector.phee.schema.TransactionResult;
 import org.mifos.connector.phee.zeebe.workers.BaseWorker;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestTemplate;
-import org.springframework.web.util.UriComponentsBuilder;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_DETAIL_SUCCESS;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_ID;
-import static org.mifos.connector.phee.zeebe.ZeebeVariables.DESTINATION_BATCH_ID;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.COMPLETED_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.CURRENT_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.ERROR_CODE;
@@ -44,9 +30,6 @@ import static org.mifos.connector.phee.zeebe.workers.Worker.BATCH_DETAILS;
 @Component
 public class BatchDetailWorker extends BaseWorker {
 
-    @Autowired
-    private RestTemplate restTemplate;
-
     @Override
     public void setup() {
         logger.info("## generating {} zeebe worker", BATCH_DETAILS );
@@ -61,13 +44,20 @@ public class BatchDetailWorker extends BaseWorker {
             int failedTransactionCount = (int) variables.getOrDefault(FAILED_TRANSACTION_COUNT, 0);
             int ongoingTransactionCount = (int) variables.getOrDefault(ONGOING_TRANSACTION_COUNT, 0);
 
+            Optional<DestinationBatch> destination = DestinationBatch.of(variables);
+            if (destination.isEmpty()) {
+                variables.put(BATCH_DETAIL_SUCCESS, false);
+                variables.put(ERROR_CODE, "NO_DESTINATION_BATCH");
+                variables.put(ERROR_DESCRIPTION, "No destination batch: the hand-off to bulk-processor did not start");
+                client.newCompleteCommand(job.getKey()).variables(variables).send();
+                return;
+            }
             Exchange exchange = new DefaultExchange(camelContext);
-            // the batch the hand-off created, when there is one: its transfers are the batch's (PHEE-412)
-            exchange.setProperty(BATCH_ID, variables.get(DESTINATION_BATCH_ID) != null ? variables.get(DESTINATION_BATCH_ID)
-                    : variables.get(BATCH_ID));
+            // the batch the hand-off created, read as the tenant it was created under (PHEE-412)
+            exchange.setProperty(BATCH_ID, destination.get().batchId());
             exchange.setProperty(PAGE_NO, pageNumber);
             exchange.setProperty(PAGE_SIZE, pageSize);
-            exchange.setProperty(TENANT_ID, variables.get(TENANT_ID));
+            exchange.setProperty(TENANT_ID, destination.get().tenant());
             exchange.setProperty(TOTAL_TRANSACTION, variables.get(TOTAL_TRANSACTION));
             exchange.setProperty(CURRENT_TRANSACTION_COUNT, currentTransactionCount);
             exchange.setProperty(COMPLETED_TRANSACTION_COUNT, completedTransactionCount);
@@ -102,81 +92,4 @@ public class BatchDetailWorker extends BaseWorker {
         });
 
     }
-
-    public void processBatchDetail(String batchId, int pageNo, int pageSize) {
-        String apiResponse = callBatchDetailApi(batchId, pageNo, pageSize);
-        if (apiResponse != null) {
-            handleBatchDetailApiResponse(apiResponse, pageNo, pageSize);
-            uploadResultFile();
-        } else {
-            // Handle API call failure
-            logger.info("CallBatchDetailApi response is null");
-        }
-    }
-
-    private String callBatchDetailApi(String batchId, int pageNo, int pageSize) {
-        // Make API call and return the response as a String
-        // Replace Camel code with your API call logic here
-        return null; // Placeholder for API response (replace with actual logic)
-    }
-    private void handleBatchDetailApiResponse(String apiResponse, int pageNo, int pageSize) {
-        try {
-            BatchDetailResponse batchDetailResponse = objectMapper.readValue(apiResponse, BatchDetailResponse.class);
-            // Process batch details and update properties accordingly
-            // Logic from direct:batch-detail-response-handler can be moved here
-            // I'll create a dummy implementation for demonstration purposes
-            int currentTransferCount = 10; // Replace with your logic
-            int totalTransferCount = 100; // Replace with your logic
-
-            if (currentTransferCount >= totalTransferCount) {
-                // Set property for successful batch detail
-            } else {
-                // Set property for unsuccessful batch detail
-            }
-        } catch (Exception e) {
-            // Handle exception during API response handling
-        }
-    }
-    private void uploadResultFile() {
-        // Logic for uploading result file
-        // Logic from direct:upload-result-file can be moved here
-        // I'll create a dummy implementation for demonstration purposes
-        boolean batchDetailSuccess = true; // Replace with your logic
-        if (batchDetailSuccess) {
-            downloadFile();
-            getTransactionArray();
-            String serverFileName = "ServerFile.txt"; // Replace with actual file name
-            String batchId = "12345"; // Replace with actual batch ID
-            String resultFile = String.format("Result_%s", serverFileName);
-            List<Transaction> transactionList = new ArrayList<>(); // Replace with your list of transactions
-            Map<String, String> requestIdStatusMap = new HashMap<>(); // Replace with your map
-            List<TransactionResult> transactionResultList = fetchTransactionResult(transactionList, requestIdStatusMap, batchId);
-            updateResultFile(resultFile, transactionResultList);
-            uploadFile(resultFile);
-        } else {
-            // Handle unsuccessful batch detail
-        }
-    }
-    private void downloadFile() {
-        // Logic for downloading file
-    }
-
-    private void getTransactionArray() {
-        // Logic for getting transaction array
-    }
-
-    private List<TransactionResult> fetchTransactionResult(List<Transaction> transactionList, Map<String, String> requestIdStatusMap, String batchId) {
-        List<TransactionResult> transactionResultList = new ArrayList<>();
-        // Logic for fetching transaction result
-        return transactionResultList;
-    }
-
-    private void updateResultFile(String resultFile, List<TransactionResult> transactionResultList) {
-        // Logic for updating result file
-    }
-
-    private void uploadFile(String resultFile) {
-        // Logic for uploading file
-    }
-
 }
