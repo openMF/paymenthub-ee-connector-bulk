@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.camel.Exchange;
 import org.apache.camel.support.DefaultExchange;
 import org.mifos.connector.phee.camel.routes.RouteId;
-import org.mifos.connector.phee.config.MockPaymentSchemaProperties;
 import org.mifos.connector.phee.schema.BatchDetailResponse;
 import org.mifos.connector.phee.schema.Transaction;
 import org.mifos.connector.phee.schema.TransactionResult;
@@ -17,6 +16,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,6 +25,7 @@ import java.util.Map;
 
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_DETAIL_SUCCESS;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_ID;
+import static org.mifos.connector.phee.zeebe.ZeebeVariables.DESTINATION_BATCH_ID;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.COMPLETED_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.CURRENT_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.ERROR_CODE;
@@ -42,8 +43,6 @@ import static org.mifos.connector.phee.zeebe.workers.Worker.BATCH_DETAILS;
 
 @Component
 public class BatchDetailWorker extends BaseWorker {
-    @Autowired
-    public MockPaymentSchemaProperties mockPaymentSchemaProperties;
 
     @Autowired
     private RestTemplate restTemplate;
@@ -63,7 +62,9 @@ public class BatchDetailWorker extends BaseWorker {
             int ongoingTransactionCount = (int) variables.getOrDefault(ONGOING_TRANSACTION_COUNT, 0);
 
             Exchange exchange = new DefaultExchange(camelContext);
-            exchange.setProperty(BATCH_ID, variables.get(BATCH_ID));
+            // the batch the hand-off created, when there is one: its transfers are the batch's (PHEE-412)
+            exchange.setProperty(BATCH_ID, variables.get(DESTINATION_BATCH_ID) != null ? variables.get(DESTINATION_BATCH_ID)
+                    : variables.get(BATCH_ID));
             exchange.setProperty(PAGE_NO, pageNumber);
             exchange.setProperty(PAGE_SIZE, pageSize);
             exchange.setProperty(TENANT_ID, variables.get(TENANT_ID));
@@ -100,43 +101,6 @@ public class BatchDetailWorker extends BaseWorker {
             client.newCompleteCommand(job.getKey()).variables(variables).send();
         });
 
-    }
-
-    public BatchDetailResponse callApi(String batchId, int pageNo, int pageSize, String tenant) {
-
-        // Set headers
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("Platform-TenantId", tenant);
-
-        // Construct URL with query parameters
-        String apiUrl = String.format("%s?%s=%s&%s=%s&%s=%s",
-                mockPaymentSchemaProperties.batchDetailUrl(),
-                BATCH_ID, batchId,
-                PAGE_NO, pageNo,
-                PAGE_SIZE, pageSize);
-
-        // Construct request entity with headers
-        HttpEntity<String> requestEntity = new HttpEntity<>(headers);
-        BatchDetailResponse batchDetailResponse = null;
-
-        try {
-            // Make the API call
-            ResponseEntity<String> response = restTemplate.exchange(
-                    apiUrl,
-                    HttpMethod.GET,
-                    requestEntity,
-                    String.class
-            );
-            batchDetailResponse = objectMapper.readValue(response.getBody(), BatchDetailResponse.class);
-
-            // Log response
-            logger.debug("Batch detail API response: {}", response.getBody());
-        } catch (Exception e) {
-            // Handle exceptions
-            logger.warn("Exception occurred: " + e.getMessage());
-        }
-        return batchDetailResponse;
     }
 
     public void processBatchDetail(String batchId, int pageNo, int pageSize) {

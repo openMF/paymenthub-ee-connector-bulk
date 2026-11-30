@@ -47,6 +47,8 @@ public class ZeebeVariables {
     public static final String MAX_RETRY_COUNT = "maxRetryCount";
 
     public static final String BATCH_ID = "batchId";
+    /** The batch connector-bulk's hand-off created in bulk-processor: its summary and detail are read (PHEE-412). */
+    public static final String DESTINATION_BATCH_ID = "destinationBatchId";
 
     public static final String WAIT_TIMER = "waitTimer";
 

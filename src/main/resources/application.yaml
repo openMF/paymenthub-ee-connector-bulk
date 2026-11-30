@@ -55,22 +55,12 @@ operations-app:
     batch-summary: "/api/v1/batch"
     batch-detail: "/api/v1/batch/detail"
 
-mock-payment-schema:
-  contactpoint: "http://paymenthub-ee-connector-mock-payment-schema:8080"
-  endpoints:
-    batch-summary: "/mockapi/v1/batch/summary"
-    batch-detail: "/mockapi/v1/batch/detail"
 
 bulk-processor:
   contactpoint: "https://paymenthub-ee-bulk-processor:8443"
   endpoints:
     batch-transaction: "/batchtransactions"
-    batch-execution: "/batchtransactions/execution"
 
-channel:
-  contactpoint: "https://paymenthub-ee-connector-channel:8443"
-  endpoints:
-    transfer: "/channel/transfer"
 
 payment-mode:
   default: "MOJALOOP"

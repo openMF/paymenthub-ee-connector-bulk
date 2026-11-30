@@ -3,7 +3,6 @@ package org.mifos.connector.phee.camel.routes;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.camel.Exchange;
 import org.apache.camel.LoggingLevel;
-import org.mifos.connector.phee.config.MockPaymentSchemaProperties;
 import org.mifos.connector.phee.config.OperationsAppProperties;
 import org.mifos.connector.phee.config.OperationsAppTokens;
 import org.mifos.connector.phee.schema.BatchDetailResponse;
@@ -15,6 +14,7 @@ import org.mifos.connector.phee.utils.Utils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -50,9 +50,6 @@ public class BatchDetailRoute extends BaseRouteBuilder {
     public String tenant;
 
     @Autowired
-    public MockPaymentSchemaProperties mockPaymentSchemaProperties;
-
-    @Autowired
     public OperationsAppProperties operationsAppProperties;
 
     @Autowired
@@ -86,7 +83,7 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                     String pageNo = exchange.getProperty(PAGE_NO, String.class);
                     String pageSize = exchange.getProperty("pageSize", String.class);
                     String tenantId = exchange.getProperty("tenantId", String.class);
-                    String url = operationsAppProperties.batchDetailUrl() + "?batchId=" + batchId + "&pageNo=" + pageNo + "&pageSize=" + pageSize;
+                    String url = bffDetailUrl(operationsAppProperties.batchDetailUrl(), batchId, Integer.parseInt(pageNo), pageSize);
                     exchange.getIn().setHeader(Exchange.HTTP_URI, url);
                     exchange.getIn().setHeader("Platform-TenantId", tenantId);
                     // the BFF needs a token once rest.authorization.enabled is true
@@ -203,11 +200,20 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                 .to("direct:upload-file");
     }
 
+    /**
+     * The Operations app's batch-detail URL for one page. The worker counts pages from 1, as mock-payment-schema did;
+     * the bff counts them from 0, so page 1 was its second page and a batch's first transfers were never read
+     * (PHEE-412).
+     */
+    static String bffDetailUrl(String batchDetailUrl, String batchId, int workerPage, String pageSize) {
+        return UriComponentsBuilder.fromHttpUrl(batchDetailUrl).queryParam("batchId", batchId).queryParam("pageNo", Math.max(workerPage - 1, 0))
+                .queryParam("pageSize", pageSize).toUriString();
+    }
+
     private List<TransactionResult> fetchTransactionResult(List<Transaction> transactionList, Object property, Map<String, String> requestIdStatusMap, String batchId) {
         List<TransactionResult> transactionResultList = new ArrayList<>();
         for (Transaction transaction : transactionList) {
             TransactionResult transactionResult = Utils.mapToResultDTO(transaction);
-            transactionResult.setPaymentMode("CLOSEDLOOP");
             transactionResult.setBatchId(transaction.getBatchId());
             String status = requestIdStatusMap.get(transaction.getRequestId());
             transactionResult.setStatus(status);

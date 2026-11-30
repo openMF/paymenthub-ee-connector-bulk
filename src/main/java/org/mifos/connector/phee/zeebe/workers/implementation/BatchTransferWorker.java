@@ -16,7 +16,6 @@ import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 import org.mifos.connector.common.util.JsonWebSignature;
 import org.mifos.connector.phee.config.BulkProcessorProperties;
-import org.mifos.connector.phee.config.ChannelProperties;
 import org.mifos.connector.phee.config.PaymentModeConfiguration;
 import org.mifos.connector.phee.config.PaymentModeMapping;
 import org.mifos.connector.phee.file.FileTransferService;
@@ -78,9 +77,6 @@ public class BatchTransferWorker extends BaseWorker {
     private BulkProcessorProperties bulkProcessorProperties;
 
     @Autowired
-    private ChannelProperties channelProperties;
-
-    @Autowired
     @Qualifier("trustAllRestTemplate")
     private RestTemplate restTemplate;
 
@@ -90,16 +86,12 @@ public class BatchTransferWorker extends BaseWorker {
     @Autowired
     private PaymentModeConfiguration paymentModeConfiguration;
 
-    @Autowired
-    private org.mifos.connector.phee.config.MockPaymentSchemaProperties mockPaymentSchemaProperties;
-
     @Value("${tenant}")
     public String tenant;
 
     @Override
     public void setup() {
         logger.info("## generating " + INIT_BATCH_TRANSFER + "zeebe worker");
-        logger.info("## Channel config - transfer url: {}", channelProperties.transferUrl());
         newWorker(INIT_BATCH_TRANSFER, (client, job) ->{
             Map<String, Object> variables = job.getVariablesAsMap();
             String debulkingDfspId = requiredVariable(variables, DEBULKINGDFSPID);
@@ -123,40 +115,6 @@ public class BatchTransferWorker extends BaseWorker {
                 uploadResultFileWithError(transactionList, resultFile);
                 variables.put(INIT_BATCH_TRANSFER_SUCCESS, false);
             }
-            else if("closedloop".equalsIgnoreCase(paymentMode)){
-                logger.info("Processing closedloop batch transfer via channel connector");
-                String batchId = (String) variables.get(BATCH_ID);
-                ClosedloopResult result = processClosedloopTransfers(transactionList, batchId, debulkingDfspId);
-                int successCount = result.successCount();
-                int failureCount = result.failureCount();
-                long total = transactionList.size();
-
-                variables.put(INIT_BATCH_TRANSFER_SUCCESS, failureCount == 0);
-
-                // Pre-populate batch summary counts so BatchSummaryWorker can use them
-                // if mock-payment-schema returns 0 (it is not informed of closedloop results)
-                variables.put(TOTAL_TRANSACTION, total);
-                variables.put(COMPLETED_TRANSACTION, (long) successCount);
-                variables.put(FAILED_TRANSACTION, (long) failureCount);
-                variables.put(ONGOING_TRANSACTION, 0L);
-
-                // Amounts come from the transactions that actually succeeded or failed, wherever they are in the file
-                double totalAmt = result.totalAmount();
-                double failedAmt = result.failedAmount();
-                double completedAmt = result.completedAmount();
-                variables.put(TOTAL_AMOUNT, totalAmt);
-                variables.put(COMPLETED_AMOUNT, completedAmt);
-                variables.put(FAILED_AMOUNT, failedAmt);
-                variables.put(ONGOING_AMOUNT, 0.0);
-                variables.put(COMPLETION_RATE, total > 0 ? (long)(((double)(successCount + failureCount) / total) * 100) : 0L);
-
-                logger.info("Closedloop processing complete. Success: {}, Failed: {}, batchId: {}",
-                        successCount, failureCount, batchId);
-
-                // Register actual results with mock-payment-schema so its summary endpoint returns real data
-                registerClosedloopSummary(batchId, debulkingDfspId, total, successCount, failureCount,
-                        totalAmt, completedAmt, failedAmt);
-            }
             else{
                 String updatedCsvData = updateCsvDataPaymentMode(csvData, filePath);
                 String clientCorrelationId = String.valueOf(UUID.randomUUID());
@@ -164,6 +122,8 @@ public class BatchTransferWorker extends BaseWorker {
                 logger.info("invokeBatchTransactionApi: {}", batchId);
                 if(!ObjectUtils.isEmpty(batchId)){
                     variables.put(INIT_BATCH_TRANSFER_SUCCESS, true);
+                    // the batch summary and detail are read for the batch this hand-off created (PHEE-412)
+                    variables.put(DESTINATION_BATCH_ID, batchId);
                     logger.info("Source batchId: {}", variables.get(BATCH_ID));
                     logger.info("Destination batchId: {}", batchId);
                 }
@@ -328,163 +288,4 @@ public class BatchTransferWorker extends BaseWorker {
 
         return jsonWebSignature.getSignature(privateKeyString);
     }
-
-    private void registerClosedloopSummary(String batchId, String tenant, long total, int successCount,
-            int failureCount, double totalAmt, double completedAmt, double failedAmt) {
-        try {
-            String url = mockPaymentSchemaProperties.contactpoint() + "/batches/" + batchId + "/summary";
-
-            Map<String, Object> body = new HashMap<>();
-            body.put("batchId", batchId);
-            body.put("total", total);
-            body.put("successful", (long) successCount);
-            body.put("failed", (long) failureCount);
-            body.put("ongoing", 0L);
-            body.put("totalAmount", totalAmt);
-            body.put("successfulAmount", completedAmt);
-            body.put("failedAmount", failedAmt);
-            body.put("pendingAmount", 0.0);
-            body.put("status", failureCount == 0 ? "COMPLETED" : "PARTIALLY_COMPLETED");
-            long successPct = total > 0 ? (long) (((double) successCount / total) * 100) : 0L;
-            body.put("successPercentage", String.valueOf(successPct));
-            body.put("failPercentage", String.valueOf(100 - successPct));
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.set("Platform-TenantId", tenant);
-
-                HttpEntity<String> requestEntity = new HttpEntity<>(objectMapper.writeValueAsString(body), headers);
-
-                restTemplate.exchange(url, HttpMethod.PUT, requestEntity, Void.class);
-            logger.info("## CLOSEDLOOP - Registered summary with mock-payment-schema: batchId={}, total={}, success={}, failed={}",
-                    batchId, total, successCount, failureCount);
-        } catch (Exception e) {
-            logger.warn("## CLOSEDLOOP - Failed to register summary with mock-payment-schema: {}", e.getMessage());
-        }
-    }
-
-    private ClosedloopResult processClosedloopTransfers(List<Transaction> transactionList, String batchId, String tenant) {
-        logger.info("## CLOSEDLOOP - Processing {} transactions for batchId: {}", transactionList.size(), batchId);
-
-        List<Transaction> succeeded = new ArrayList<>();
-        List<Transaction> failed = new ArrayList<>();
-
-        for (Transaction transaction : transactionList) {
-            try {
-                logger.info("## CLOSEDLOOP - Processing transaction: {}, amount: {}",
-                    transaction.getId(), transaction.getAmount());
-
-                // Call channel connector for individual transfer
-                boolean transferSuccess = invokeChannelTransfer(transaction, batchId, tenant);
-
-                if (transferSuccess) {
-                    succeeded.add(transaction);
-                    logger.info("## CLOSEDLOOP - Transaction {} succeeded", transaction.getId());
-                } else {
-                    failed.add(transaction);
-                    logger.warn("## CLOSEDLOOP - Transaction {} failed", transaction.getId());
-                }
-
-                // Report execution status to bulk-processor
-                reportExecutionStatus(transaction, batchId, tenant, transferSuccess);
-
-            } catch (Exception e) {
-                failed.add(transaction);
-                logger.error("## CLOSEDLOOP - Error processing transaction {}: {}",
-                    transaction.getId(), e.getMessage(), e);
-            }
-        }
-
-        logger.info("## CLOSEDLOOP - Batch {} complete. Success: {}, Failed: {}",
-            batchId, succeeded.size(), failed.size());
-
-        return new ClosedloopResult(succeeded, failed);
-    }
-
-    private boolean invokeChannelTransfer(Transaction transaction, String batchId, String tenant) {
-        try {
-            String transferUrl = channelProperties.transferUrl();
-            logger.info("## CLOSEDLOOP - Channel transfer URL: {}", transferUrl);
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.set("Platform-TenantId", tenant);
-            headers.set("X-BatchID", batchId);
-            headers.set("X-CorrelationID", transaction.getRequestId());
-
-
-            // Build transfer request body with proper MoneyData structure
-                Map<String, Object> requestPayload = new HashMap<>();
-
-            // Create MoneyData object for amount
-            Map<String, String> amountData = new HashMap<>();
-            amountData.put("amount", transaction.getAmount());
-            amountData.put("currency", transaction.getCurrency());
-
-            requestPayload.put("amount", amountData);
-            requestPayload.put("payer", createParty(transaction.getPayerIdentifierType(), transaction.getPayerIdentifier()));
-            requestPayload.put("payee", createParty(transaction.getPayeeIdentifierType(), transaction.getPayeeIdentifier()));
-
-            String requestBody = objectMapper.writeValueAsString(requestPayload);
-            logger.info("## CLOSEDLOOP - Channel transfer request body: {}", requestBody);
-
-            HttpEntity<String> requestEntity = new HttpEntity<>(requestBody, headers);
-
-                ResponseEntity<String> response = restTemplate.exchange(
-                transferUrl, HttpMethod.POST, requestEntity, String.class);
-
-            logger.info("## CLOSEDLOOP - Channel transfer response status: {} for transaction: {}",
-                response.getStatusCode(), transaction.getId());
-
-            return response.getStatusCode().is2xxSuccessful();
-
-        } catch (Exception e) {
-            logger.error("## CLOSEDLOOP - Channel transfer failed for transaction {}: {}",
-                transaction.getId(), e.getMessage(), e);
-            return false;
-        }
-    }
-
-    private Map<String, Object> createParty(String idType, String idValue) {
-        Map<String, String> partyIdInfo = new HashMap<>();
-        partyIdInfo.put("partyIdType", idType);
-        partyIdInfo.put("partyIdentifier", idValue);
-
-        Map<String, Object> party = new HashMap<>();
-        party.put("partyIdInfo", partyIdInfo);
-        return party;
-    }
-
-    private void reportExecutionStatus(Transaction transaction, String batchId, String tenant, boolean success) {
-        try {
-            String executionUrl = bulkProcessorProperties.batchExecutionUrl();
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-            headers.set("Platform-TenantId", tenant);
-            headers.set("X-CorrelationID", batchId);
-
-            MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
-            body.add("transactionId", transaction.getId());
-            body.add("batchId", batchId);
-            body.add("status", success ? "SUCCESS" : "FAILED");
-            body.add("completedTimestamp", System.currentTimeMillis());
-            body.add("amount", transaction.getAmount());
-            body.add("currency", transaction.getCurrency());
-
-            HttpEntity<MultiValueMap<String, Object>> requestEntity = new HttpEntity<>(body, headers);
-
-                ResponseEntity<String> response = restTemplate.exchange(
-                executionUrl, HttpMethod.POST, requestEntity, String.class);
-
-            logger.info("## CLOSEDLOOP - Execution status reported for transaction {}: {}",
-                transaction.getId(), response.getStatusCode());
-
-        } catch (Exception e) {
-            logger.error("## CLOSEDLOOP - Failed to report execution status for transaction {}: {}",
-                transaction.getId(), e.getMessage(), e);
-        }
-    }
-
-
 }

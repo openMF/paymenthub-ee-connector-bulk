@@ -1,6 +1,7 @@
 package org.mifos.connector.phee.zeebe.workers.implementation;
 
-import org.mifos.connector.phee.config.MockPaymentSchemaProperties;
+import org.mifos.connector.phee.config.OperationsAppProperties;
+import org.mifos.connector.phee.config.OperationsAppTokens;
 import org.mifos.connector.phee.schema.BatchDTO;
 import org.mifos.connector.phee.zeebe.workers.BaseWorker;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,10 +15,12 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.Map;
 
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_ID;
+import static org.mifos.connector.phee.zeebe.ZeebeVariables.DESTINATION_BATCH_ID;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_SUMMARY_SUCCESS;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.COMPLETED_AMOUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.COMPLETED_TRANSACTION;
@@ -42,7 +45,10 @@ public class BatchSummaryWorker extends BaseWorker {
     @Value("${config.completion-threshold-check.max-retry-count}")
     public int maxRetryCount;
     @Autowired
-    public MockPaymentSchemaProperties mockPaymentSchemaProperties;
+    private OperationsAppProperties operationsAppProperties;
+
+    @Autowired
+    private OperationsAppTokens operationsAppTokens;
 
     @Autowired
     @Qualifier("trustAllRestTemplate")
@@ -55,7 +61,9 @@ public class BatchSummaryWorker extends BaseWorker {
             Map<String, Object> variables = job.getVariablesAsMap();
             int currentRetryCount = (int) variables.getOrDefault(CURRENT_RETRY_COUNT, 1);
 
-            String batchId = requiredVariable(variables, BATCH_ID);
+            // the batch the hand-off created, when there is one: its figures are the transfers' (PHEE-412)
+            String batchId = variables.get(DESTINATION_BATCH_ID) != null ? variables.get(DESTINATION_BATCH_ID).toString()
+                    : requiredVariable(variables, BATCH_ID);
             SummaryResponse summary = callApi(batchId, requiredVariable(variables, TENANT_ID));
             BatchDTO batchDTO = summary.batch();
             logger.info("Batch Summary: {}", objectMapper.writeValueAsString(batchDTO));
@@ -63,13 +71,7 @@ public class BatchSummaryWorker extends BaseWorker {
             variables.put(MAX_RETRY_COUNT, maxRetryCount);
             variables.put(CURRENT_RETRY_COUNT, ++currentRetryCount);
 
-            // Check if Zeebe already has counts pre-populated (closedloop path sets these in BatchTransferWorker)
-            long preSetTotal = variables.containsKey(TOTAL_TRANSACTION) ?
-                    ((Number) variables.get(TOTAL_TRANSACTION)).longValue() : 0L;
-            boolean hasMockPaymentSchemaData = batchDTO != null && batchDTO.getTotal() != null && batchDTO.getTotal() > 0;
-
-            if (hasMockPaymentSchemaData) {
-                // Normal path (mojaloop): use mock-payment-schema values
+            if (batchDTO != null && batchDTO.getTotal() != null && batchDTO.getTotal() > 0) {
                 variables.put(ONGOING_TRANSACTION, batchDTO.getOngoing());
                 variables.put(FAILED_TRANSACTION, batchDTO.getFailed());
                 variables.put(TOTAL_TRANSACTION, batchDTO.getTotal());
@@ -82,15 +84,11 @@ public class BatchSummaryWorker extends BaseWorker {
                         (batchDTO.getSuccessful() + batchDTO.getFailed()) / batchDTO.getTotal()) * 100);
                 variables.put(COMPLETION_RATE, percentage);
                 variables.put(BATCH_SUMMARY_SUCCESS, true);
-            } else if (preSetTotal > 0) {
-                // Closedloop path: counts already set by BatchTransferWorker — keep them, just signal success
-                logger.info("mock-payment-schema returned 0/null total but Zeebe has pre-set counts (total={}). Using pre-set values (closedloop path).", preSetTotal);
-                variables.put(BATCH_SUMMARY_SUCCESS, true);
             } else {
                 // The BPMN's retry gateway tests batchSummarySuccess = false; leaving it unset matches no flow.
                 String errorCode = summary.errorCode() != null ? summary.errorCode() : NO_SUMMARY;
                 String errorDescription = summary.errorDescription() != null ? summary.errorDescription()
-                        : "mock-payment-schema returned no transactions for batch " + batchId;
+                        : "The Operations app has no transactions for batch " + batchId;
                 variables.put(BATCH_SUMMARY_SUCCESS, false);
                 variables.put(ERROR_CODE, errorCode);
                 variables.put(ERROR_DESCRIPTION, errorDescription);
@@ -110,20 +108,17 @@ public class BatchSummaryWorker extends BaseWorker {
     static final String SUMMARY_CALL_FAILED = "BATCH_SUMMARY_CALL_FAILED";
 
     public SummaryResponse callApi(String batchId, String tenant) {
-        // Set headers
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("Platform-TenantId", tenant);
-
-        // Construct URL
-        String apiUrl = mockPaymentSchemaProperties.contactpoint() + "/batches/" + batchId + "/summary";
-
-        // Construct request entity with headers
-        HttpEntity<String> requestEntity = new HttpEntity<>(headers);
-
+        // the Operations app (bff) keeps the figures the importer derives from the transfers (PHEE-412); it needs a
+        // token once rest.authorization.enabled is on
+        String apiUrl = UriComponentsBuilder.fromHttpUrl(operationsAppProperties.batchSummaryUrl()).queryParam("batchId", batchId)
+                .toUriString();
         try {
-            ResponseEntity<BatchDTO> response = restTemplate.exchange(apiUrl, HttpMethod.GET, requestEntity, BatchDTO.class);
-            logger.info("Batch summary API response: \n\n" + response.getBody());
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.set("Platform-TenantId", tenant);
+            headers.setBearerAuth(operationsAppTokens.accessToken(tenant));
+            ResponseEntity<BatchDTO> response = restTemplate.exchange(apiUrl, HttpMethod.GET, new HttpEntity<>(headers), BatchDTO.class);
+            logger.debug("Batch summary for {}: {}", batchId, response.getBody());
             return new SummaryResponse(response.getBody(), null, null);
         } catch (HttpStatusCodeException e) {
             logger.warn("Batch summary call to {} answered {}: {}", apiUrl, e.getStatusCode().value(), e.getResponseBodyAsString());

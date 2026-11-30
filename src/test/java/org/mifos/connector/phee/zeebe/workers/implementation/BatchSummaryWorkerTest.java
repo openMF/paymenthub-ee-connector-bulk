@@ -9,7 +9,12 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mifos.connector.phee.config.MockPaymentSchemaProperties;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import org.mifos.connector.phee.config.OperationsAppProperties;
+import org.mifos.connector.phee.config.OperationsAppTokens;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -22,7 +27,7 @@ import org.springframework.web.client.RestTemplate;
  */
 class BatchSummaryWorkerTest {
 
-    private static final String URL = "http://mock-payment-schema:8080/batches/B1/summary";
+    private static final String URL = "http://bff/api/v1/batch?batchId=B1";
 
     private BatchSummaryWorker worker;
     private MockRestServiceServer server;
@@ -32,14 +37,14 @@ class BatchSummaryWorkerTest {
         RestTemplate restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).build();
         worker = new BatchSummaryWorker();
-        worker.mockPaymentSchemaProperties = new MockPaymentSchemaProperties("http://mock-payment-schema:8080",
-                new MockPaymentSchemaProperties.Endpoints("/summary", "/detail"));
+        useBff(worker, "http://bff");
         ReflectionTestUtils.setField(worker, "restTemplate", restTemplate);
     }
 
     @Test
     void aSummaryIsReturnedWithNoError() {
         server.expect(requestTo(URL)).andExpect(header("Platform-TenantId", "greenbank"))
+                .andExpect(header("Authorization", "Bearer token-greenbank"))
                 .andRespond(withSuccess("{\"batchId\":\"B1\",\"total\":2,\"successful\":2,\"failed\":0,\"ongoing\":0}",
                         MediaType.APPLICATION_JSON));
 
@@ -73,8 +78,7 @@ class BatchSummaryWorkerTest {
 
     @Test
     void aCallThatNeverGetsAnAnswerIsReportedAsFailed() {
-        worker.mockPaymentSchemaProperties = new MockPaymentSchemaProperties("http://127.0.0.1:1",
-                new MockPaymentSchemaProperties.Endpoints("/summary", "/detail"));
+        useBff(worker, "http://127.0.0.1:1");
         ReflectionTestUtils.setField(worker, "restTemplate", new RestTemplate());
 
         BatchSummaryWorker.SummaryResponse response = worker.callApi("B1", "greenbank");
@@ -82,5 +86,14 @@ class BatchSummaryWorkerTest {
         assertThat(response.batch()).isNull();
         assertThat(response.errorCode()).isEqualTo(BatchSummaryWorker.SUMMARY_CALL_FAILED);
         assertThat(response.errorDescription()).startsWith("Batch summary call failed:");
+    }
+
+    /** The summary comes from the Operations app (bff), with the tenant's token (PHEE-412). */
+    private static void useBff(BatchSummaryWorker worker, String contactpoint) {
+        ReflectionTestUtils.setField(worker, "operationsAppProperties", new OperationsAppProperties(contactpoint, "u", "p",
+                new OperationsAppProperties.Endpoints("/oauth/token", "/api/v1/batch", "/api/v1/batch/detail")));
+        OperationsAppTokens tokens = mock(OperationsAppTokens.class);
+        when(tokens.accessToken(anyString())).thenAnswer(a -> "token-" + a.getArgument(0));
+        ReflectionTestUtils.setField(worker, "operationsAppTokens", tokens);
     }
 }
