@@ -23,6 +23,7 @@ import org.mifos.connector.phee.schema.Transaction;
 import org.mifos.connector.phee.schema.TransactionResult;
 import org.mifos.connector.phee.utils.Utils;
 import org.mifos.connector.phee.zeebe.workers.BaseWorker;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -204,7 +205,9 @@ public class BatchTransferWorker extends BaseWorker {
         }
 
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
-        body.add("data", Files.readString(Paths.get(filePath)));
+        // a file part: bulk-processor reads multipart "data" as a file (since its Java 21 migration), and a plain text
+        // field was refused with 400 "No file was uploaded with the request", so the hand-off never started (PHEE-412)
+        body.add("data", new FileSystemResource(filePath));
 
         return new HttpEntity<>(body, headers);
     }
