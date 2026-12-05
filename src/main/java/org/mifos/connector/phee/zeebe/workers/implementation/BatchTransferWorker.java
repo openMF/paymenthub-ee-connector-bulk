@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SequenceWriter;
+import com.fasterxml.jackson.databind.MappingIterator;
 import com.fasterxml.jackson.dataformat.csv.CsvMapper;
 import com.fasterxml.jackson.dataformat.csv.CsvSchema;
 import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
@@ -110,7 +111,7 @@ public class BatchTransferWorker extends BaseWorker {
 
             byte[] bytes = fileTransferService.downloadFileAsStream((String) variables.get(FILE_NAME), bucketName);
             String csvData = new String(bytes, StandardCharsets.UTF_8);
-            List<Transaction> transactionList = parseCSVDataToList(csvData);
+            List<Transaction> transactionList = parseCsv(csvMapper, csvData);
             String rootDirectory = System.getProperty("user.dir");
 
             // Create the file path using the root directory and file name
@@ -274,29 +275,17 @@ public class BatchTransferWorker extends BaseWorker {
         return stringBuilder.toString();
     }
 
-    private List<Transaction> parseCSVDataToList(String csvData) {
-        List<Transaction> transactionList = new ArrayList<>();
-        String[] lines = csvData.split("\n");
-
-        for(int i=1; i<lines.length; i++){
-            String transactionString = lines[i];
-            String[] transactionFields = transactionString.split(",");
-
-            Transaction transaction = new Transaction();
-            transaction.setId(Integer.parseInt(transactionFields[0]));
-            transaction.setRequestId(transactionFields[1]);
-            transaction.setPaymentMode(transactionFields[2]);
-            transaction.setPayerIdentifierType(transactionFields[3]);
-            transaction.setPayerIdentifier(transactionFields[4]);
-            transaction.setPayeeIdentifierType(transactionFields[5]);
-            transaction.setPayeeIdentifier(transactionFields[6]);
-            transaction.setAmount(transactionFields[7]);
-            transaction.setCurrency(transactionFields[8]);
-            transaction.setNote(transactionFields[9]);
-            // batchId is set from Zeebe variables, not from CSV
-            transactionList.add(transaction);
+    /**
+     * The sub-batch's rows, read by the CSV's header. They were split on commas by position: bulk-processor writes its
+     * files with Jackson, which quotes values and orders the columns its own way, so each request_id kept its quotes
+     * (and channel got them as X-CorrelationID), a note with a comma was cut, and the columns could be the wrong ones
+     * (PHEE-507).
+     */
+    static List<Transaction> parseCsv(CsvMapper csvMapper, String csvData) throws IOException {
+        try (MappingIterator<Transaction> rows = csvMapper.readerFor(Transaction.class).with(CsvSchema.emptySchema().withHeader())
+                .readValues(csvData)) {
+            return new ArrayList<>(rows.readAll());
         }
-        return transactionList;
     }
 
     private List<TransactionResult> updateTransactionStatusToFailed(List<Transaction> transactionList) {
