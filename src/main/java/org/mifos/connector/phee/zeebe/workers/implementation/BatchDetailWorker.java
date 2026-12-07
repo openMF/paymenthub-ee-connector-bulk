@@ -21,6 +21,7 @@ import static org.mifos.connector.phee.zeebe.ZeebeVariables.FILE_NAME;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.ONGOING_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.PAGE_NO;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.PAGE_SIZE;
+import static org.mifos.connector.phee.zeebe.ZeebeVariables.REQUEST_ID_ERROR_MAP;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.REQUEST_ID_STATUS_MAP;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.TENANT_ID;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.TOTAL_TRANSACTION;
@@ -65,6 +66,7 @@ public class BatchDetailWorker extends BaseWorker {
             exchange.setProperty(ONGOING_TRANSACTION_COUNT, ongoingTransactionCount);
             exchange.setProperty(FILE_NAME, variables.get(FILE_NAME));
             exchange.setProperty(REQUEST_ID_STATUS_MAP, variables.getOrDefault(REQUEST_ID_STATUS_MAP, new HashMap<>()));
+            exchange.setProperty(REQUEST_ID_ERROR_MAP, variables.getOrDefault(REQUEST_ID_ERROR_MAP, new HashMap<>()));
 
             sendToCamelRoute(RouteId.BATCH_DETAIL, exchange);
 
@@ -87,6 +89,7 @@ public class BatchDetailWorker extends BaseWorker {
             variables.put(ONGOING_TRANSACTION_COUNT, exchange.getProperty(ONGOING_TRANSACTION_COUNT));
             variables.put(PAGE_NO, ++pageNumber);
             variables.put(REQUEST_ID_STATUS_MAP, exchange.getProperty(REQUEST_ID_STATUS_MAP));
+            variables.put(REQUEST_ID_ERROR_MAP, exchange.getProperty(REQUEST_ID_ERROR_MAP));
 
             client.newCompleteCommand(job.getKey()).variables(variables).send();
         });

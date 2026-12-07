@@ -4,6 +4,9 @@ public class ZeebeVariables {
 
     public static final String REQUEST_ID_STATUS_MAP = "requestIdStatusMap";
 
+    /** A failed row's reason from the paying bank, by request ID, for the result file (PHEE-486). */
+    public static final String REQUEST_ID_ERROR_MAP = "requestIdErrorMap";
+
     private ZeebeVariables(){}
 
     public static final String PURPOSE = "purpose";

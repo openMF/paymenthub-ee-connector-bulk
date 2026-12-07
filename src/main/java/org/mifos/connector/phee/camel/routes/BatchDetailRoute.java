@@ -34,6 +34,7 @@ import static org.mifos.connector.phee.zeebe.ZeebeVariables.ONGOING_TRANSACTION_
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.OVERRIDE_HEADER;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.PAGE_NO;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.REQUEST_ID_STATUS_MAP;
+import static org.mifos.connector.phee.zeebe.ZeebeVariables.REQUEST_ID_ERROR_MAP;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.RESULT_FILE;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.RESULT_TRANSACTION_LIST;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.TOTAL_TRANSACTION;
@@ -133,9 +134,21 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                         requestIdStatusMap = new HashMap<>();
                     }
 
+                    Map<String, String> requestIdErrorMap = exchange.getProperty(REQUEST_ID_ERROR_MAP) != null
+                            ? (Map<String, String>) exchange.getProperty(REQUEST_ID_ERROR_MAP)
+                            : new HashMap<>();
+
                     for(Transfer transfer : transfers){
                         TransferStatus transferStatus = transfer.getStatus();
-                        requestIdStatusMap.put(transfer.getTransactionId(), transferStatus.toString());
+                        // by the row's request ID, which the result file looks rows up by: it was the paying bank's
+                        // transaction ID, so no row ever found its status (PHEE-486)
+                        String requestId = requestIdOf(transfer);
+                        requestIdStatusMap.put(requestId, transferStatus.toString());
+                        if (TransferStatus.FAILED.equals(transferStatus) && transfer.getErrorInformation() != null) {
+                            requestIdErrorMap.put(requestId, transfer.getErrorInformation());
+                        } else {
+                            requestIdErrorMap.remove(requestId); // a reason belongs to a failure only
+                        }
 
                         if(TransferStatus.COMPLETED.equals(transferStatus)){
                             completedTransferCountPerPage++;
@@ -159,6 +172,7 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                     exchange.setProperty(FAILED_TRANSACTION_COUNT, failedTransferCount);
                     exchange.setProperty(ONGOING_TRANSACTION_COUNT, ongoingTransferCount);
                     exchange.setProperty(REQUEST_ID_STATUS_MAP, requestIdStatusMap);
+                    exchange.setProperty(REQUEST_ID_ERROR_MAP, requestIdErrorMap);
 
                     if(currentTransferCount<=totalTransferCount){
                         exchange.setProperty(BATCH_DETAIL_SUCCESS, true);
@@ -190,7 +204,9 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                     List<Transaction> transactionList = exchange.getProperty(TRANSACTION_LIST, List.class);
                     Object property = exchange.getProperty(REQUEST_ID_STATUS_MAP);
                     Map<String, String> requestIdStatusMap = (Map<String, String>) property;
-                    List<TransactionResult> transactionResultList = fetchTransactionResult(transactionList, requestIdStatusMap, requestIdStatusMap, batchId);
+                    Map<String, String> requestIdErrorMap = exchange.getProperty(REQUEST_ID_ERROR_MAP) == null ? Map.of()
+                            : (Map<String, String>) exchange.getProperty(REQUEST_ID_ERROR_MAP);
+                    List<TransactionResult> transactionResultList = fetchTransactionResult(transactionList, requestIdStatusMap, requestIdErrorMap);
                     exchange.setProperty(RESULT_TRANSACTION_LIST, transactionResultList);
                     exchange.setProperty(RESULT_FILE, resultFile);
                     exchange.setProperty(LOCAL_FILE_PATH, exchange.getProperty(RESULT_FILE));
@@ -210,13 +226,28 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                 .queryParam("pageSize", pageSize).toUriString();
     }
 
-    private List<TransactionResult> fetchTransactionResult(List<Transaction> transactionList, Object property, Map<String, String> requestIdStatusMap, String batchId) {
+    /**
+     * The row a paying bank's transfer pays: its client correlation ID, which bulk-processor sets to the row's request
+     * ID (X-CorrelationID to channel); its transaction ID only when it has none.
+     */
+    static String requestIdOf(Transfer transfer) {
+        String correlationId = transfer.getClientCorrelationId();
+        return correlationId == null || correlationId.isBlank() ? transfer.getTransactionId() : correlationId;
+    }
+
+    /** Each row with the paying bank's status, and a failed row's reason (PHEE-486). */
+    static List<TransactionResult> fetchTransactionResult(List<Transaction> transactionList, Map<String, String> requestIdStatusMap,
+            Map<String, String> requestIdErrorMap) {
         List<TransactionResult> transactionResultList = new ArrayList<>();
         for (Transaction transaction : transactionList) {
             TransactionResult transactionResult = Utils.mapToResultDTO(transaction);
             transactionResult.setBatchId(transaction.getBatchId());
             String status = requestIdStatusMap.get(transaction.getRequestId());
             transactionResult.setStatus(status);
+            String error = requestIdErrorMap.get(transaction.getRequestId());
+            if (error != null) {
+                transactionResult.setErrorDescription(error);
+            }
             transactionResultList.add(transactionResult);
         }
         return transactionResultList;
