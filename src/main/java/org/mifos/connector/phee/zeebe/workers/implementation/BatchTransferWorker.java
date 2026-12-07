@@ -1,5 +1,6 @@
 package org.mifos.connector.phee.zeebe.workers.implementation;
 
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -64,6 +65,17 @@ import static org.mifos.connector.phee.zeebe.workers.Worker.INIT_BATCH_TRANSFER;
 @Component
 public class BatchTransferWorker extends BaseWorker {
 
+    /**
+     * The programme batch a crediting batch was split from, sent with the hand-off (PHEE-486). The paying tenant's
+     * bulk-processor knows by it that the batch was handed to it to pay, so it pays the rows itself (on-us) instead of
+     * handing them off again.
+     */
+    static final String PROGRAM_BATCH_ID_HEADER = "X-Program-Batch-ID";
+
+    /** The columns bulk-processor's intake accepts (its {@code csv.columnNames}), in its order. */
+    static final List<String> INTAKE_COLUMNS = List.of("id", "request_id", "payment_mode", "payer_identifier_type",
+            "payer_identifier", "payee_identifier_type", "payee_identifier", "amount", "currency", "note");
+
     @Autowired
     @Qualifier("awsStorage")
     private FileTransferService fileTransferService;
@@ -117,9 +129,15 @@ public class BatchTransferWorker extends BaseWorker {
                 variables.put(INIT_BATCH_TRANSFER_SUCCESS, false);
             }
             else{
-                String updatedCsvData = updateCsvDataPaymentMode(csvData, filePath);
+                // the intake's columns only, rows unchanged: a sub-batch file has bulk-processor's 15 columns, which
+                // its intake refuses as "Invalid file structure", and the rows stay CLOSEDLOOP so the paying bank pays
+                // them on-us; they were rewritten to mojaloop (PHEE-486)
+                String handOffCsv = handOffCsv(csvMapper, transactionList);
+                writeCsvToFile(handOffCsv, filePath);
                 String clientCorrelationId = String.valueOf(UUID.randomUUID());
-                String batchId = invokeBatchTransactionApi(fileName, updatedCsvData, filePath, clientCorrelationId, debulkingDfspId, payeeDfspId);
+                String programBatchId = variables.get(BATCH_ID) == null ? null : variables.get(BATCH_ID).toString();
+                String batchId = invokeBatchTransactionApi(fileName, handOffCsv, filePath, clientCorrelationId, debulkingDfspId, payeeDfspId,
+                        programBatchId);
                 logger.info("invokeBatchTransactionApi: {}", batchId);
                 if(!ObjectUtils.isEmpty(batchId)){
                     variables.put(INIT_BATCH_TRANSFER_SUCCESS, true);
@@ -133,31 +151,6 @@ public class BatchTransferWorker extends BaseWorker {
             client.newCompleteCommand(job.getKey()).variables(variables).send();
         });
 
-    }
-
-    private String updateCsvDataPaymentMode(String csvData, String filePath) {
-
-        String[] lines = csvData.split("\n");
-        StringBuilder updatedCsvData = new StringBuilder();
-        updatedCsvData.append(lines[0]);
-        updatedCsvData.append("\n");
-
-        for(int i=1; i<lines.length; i++){
-            String updatedTransaction = lines[i].replaceAll("closedloop", "mojaloop");
-            updatedCsvData.append(updatedTransaction);
-            if(i!= lines.length-1) {
-                updatedCsvData.append("\n");
-            }
-        }
-
-        try {
-            // Write the updated CSV data to a file
-            writeCsvToFile(String.valueOf(updatedCsvData), filePath);
-        } catch (IOException e) {
-            logger.error(e.getMessage());
-        }
-
-        return updatedCsvData.toString();
     }
 
     private void writeCsvToFile(String csvData, String filePath) throws IOException {
@@ -180,19 +173,22 @@ public class BatchTransferWorker extends BaseWorker {
         PaymentModeMapping mapping = paymentModeConfiguration.getByMode(paymentMode);
         return mapping != null;
     }
-    public String invokeBatchTransactionApi(String filename, String csvData, String filePath, String clientCorrelationId, String tenant, String payeeDfspId) throws Exception {
+    public String invokeBatchTransactionApi(String filename, String csvData, String filePath, String clientCorrelationId, String tenant, String payeeDfspId,
+            String programBatchId) throws Exception {
         String signature = generateSignature(clientCorrelationId, tenant, csvData, true, filePath);
         String batchTransactionUrl = bulkProcessorProperties.batchTransactionUrl();
         String url = UriComponentsBuilder.fromHttpUrl(batchTransactionUrl)
                 .queryParam("type", "csv").toUriString();
 
-        HttpEntity<MultiValueMap<String, Object>> requestEntity = createHttpEntity(filename, csvData, filePath, clientCorrelationId, tenant, payeeDfspId, signature);
+        HttpEntity<MultiValueMap<String, Object>> requestEntity = createHttpEntity(filename, filePath, clientCorrelationId, tenant, payeeDfspId,
+                programBatchId, signature);
         return executeBatchTransactionRequest(url, requestEntity);
     }
 
 
 
-    private HttpEntity<MultiValueMap<String, Object>> createHttpEntity(String filename, String csvData, String filePath, String clientCorrelationId, String tenant, String payeeDfspId, String signature) throws IOException {
+    private HttpEntity<MultiValueMap<String, Object>> createHttpEntity(String filename, String filePath, String clientCorrelationId, String tenant,
+            String payeeDfspId, String programBatchId, String signature) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
         headers.set("purpose", "test payment");
@@ -203,6 +199,9 @@ public class BatchTransferWorker extends BaseWorker {
         headers.set("Type", "csv");
         if(payeeDfspId != null){
             headers.set("X-PayeeDFSP-ID", payeeDfspId);
+        }
+        if (programBatchId != null) {
+            headers.set(PROGRAM_BATCH_ID_HEADER, programBatchId);
         }
 
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
@@ -221,22 +220,14 @@ public class BatchTransferWorker extends BaseWorker {
         return jsonNode.get("PollingPath").asText().split("/")[3];
     }
 
-    public String getListAsCsvString(List<Transaction> list){
-        StringBuilder stringBuilder = new StringBuilder();
-        stringBuilder.append("id,request_id,payment_mode,payer_identifier_type,payer_identifier,payee_identifier_type,payee_identifier,amount,currency,note\n");
-        for(Transaction transaction : list){
-            stringBuilder.append(transaction.getId()).append(",")
-                    .append(transaction.getRequestId()).append(",")
-                    .append(transaction.getPaymentMode()).append(",")
-                    .append(transaction.getPayerIdentifierType()).append(",")
-                    .append(transaction.getPayerIdentifier()).append(",")
-                    .append(transaction.getPayeeIdentifierType()).append(",")
-                    .append(transaction.getPayeeIdentifier()).append(",")
-                    .append(transaction.getAmount()).append(",")
-                    .append(transaction.getCurrency()).append(",")
-                    .append(transaction.getNote()).append("\n");
-        }
-        return stringBuilder.toString();
+    /**
+     * The hand-off file: the rows with the intake's columns only, in its order, written by Jackson so a note with a
+     * comma stays one value (PHEE-486).
+     */
+    static String handOffCsv(CsvMapper csvMapper, List<Transaction> rows) throws IOException {
+        CsvSchema.Builder schema = CsvSchema.builder().setUseHeader(true);
+        INTAKE_COLUMNS.forEach(schema::addColumn);
+        return csvMapper.writer(schema.build()).with(JsonGenerator.Feature.IGNORE_UNKNOWN).writeValueAsString(rows);
     }
 
     /**
