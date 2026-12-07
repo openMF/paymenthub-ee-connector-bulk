@@ -77,9 +77,16 @@ public class BatchSummaryWorker extends BaseWorker {
             logger.info("Batch Summary: {}", objectMapper.writeValueAsString(batchDTO));
 
             variables.put(MAX_RETRY_COUNT, maxRetryCount);
-            variables.put(CURRENT_RETRY_COUNT, ++currentRetryCount);
+            long finishedBefore = variables.get(FINISHED_ROWS) == null ? 0 : Long.parseLong(String.valueOf(variables.get(FINISHED_ROWS)));
+            long finishedNow = finishedRows(batchDTO);
+            // the most finished so far: a summary that dips, or fails, and comes back hasn't made progress
+            variables.put(FINISHED_ROWS, Math.max(finishedBefore, finishedNow));
+            if (countsAsAttempt(batchDTO, finishedBefore)) {
+                currentRetryCount++;
+            }
+            variables.put(CURRENT_RETRY_COUNT, currentRetryCount);
 
-            if (batchDTO != null && batchDTO.getTotal() != null && batchDTO.getTotal() > 0) {
+            if (hasRows(batchDTO)) {
                 variables.put(ONGOING_TRANSACTION, batchDTO.getOngoing());
                 variables.put(FAILED_TRANSACTION, batchDTO.getFailed());
                 variables.put(TOTAL_TRANSACTION, batchDTO.getTotal());
@@ -91,7 +98,21 @@ public class BatchSummaryWorker extends BaseWorker {
                 long percentage = (long)(((double)
                         (batchDTO.getSuccessful() + batchDTO.getFailed()) / batchDTO.getTotal()) * 100);
                 variables.put(COMPLETION_RATE, percentage);
-                variables.put(BATCH_SUMMARY_SUCCESS, true);
+                // the details are read once, so only when every row is paid or failed: read earlier, rows still
+                // being paid got no outcome (PHEE-486)
+                boolean finished = isFinished(batchDTO);
+                variables.put(BATCH_SUMMARY_SUCCESS, finished);
+                if (finished) {
+                    // an earlier poll's reason doesn't belong to a hand-off that finished
+                    variables.put(ERROR_CODE, null);
+                    variables.put(ERROR_DESCRIPTION, null);
+                } else {
+                    variables.put(ERROR_CODE, STILL_PAYING);
+                    variables.put(ERROR_DESCRIPTION, "The paying bank's batch " + batchId + " has " + batchDTO.getOngoing()
+                            + " of " + batchDTO.getTotal() + " transfers still ongoing");
+                    logger.info("Batch {} still paying: {} of {} finished, {} before; polls without progress {} of {}", batchId,
+                            finishedNow, batchDTO.getTotal(), finishedBefore, currentRetryCount - 1, maxRetryCount);
+                }
             } else {
                 // The BPMN's retry gateway tests batchSummarySuccess = false; leaving it unset matches no flow.
                 String errorCode = summary.errorCode() != null ? summary.errorCode() : NO_SUMMARY;
@@ -113,6 +134,35 @@ public class BatchSummaryWorker extends BaseWorker {
     }
 
     static final String NO_SUMMARY = "BATCH_SUMMARY_EMPTY";
+    static final String STILL_PAYING = "BATCH_STILL_PAYING";
+
+    /** The workflow variable with the paying batch's rows finished at the last poll (PHEE-486). */
+    static final String FINISHED_ROWS = "summaryFinishedRows";
+
+    /**
+     * Whether a poll counts towards the retry limit: one while the paying bank is still paying, and getting on with
+     * it, doesn't; one with no row finished beyond the most so far does (PHEE-486).
+     */
+    static boolean countsAsAttempt(BatchDTO batch, long mostFinishedBefore) {
+        return !(hasRows(batch) && finishedRows(batch) > mostFinishedBefore);
+    }
+
+    static boolean hasRows(BatchDTO batch) {
+        return batch != null && batch.getTotal() != null && batch.getTotal() > 0;
+    }
+
+    /** Rows paid or failed. */
+    static long finishedRows(BatchDTO batch) {
+        if (batch == null) {
+            return 0;
+        }
+        return (batch.getSuccessful() == null ? 0 : batch.getSuccessful()) + (batch.getFailed() == null ? 0 : batch.getFailed());
+    }
+
+    /** Whether every row of the paying batch is paid or failed: none ongoing. */
+    static boolean isFinished(BatchDTO batch) {
+        return hasRows(batch) && (batch.getOngoing() == null || batch.getOngoing() == 0) && finishedRows(batch) >= batch.getTotal();
+    }
     static final String NO_DESTINATION_BATCH = "NO_DESTINATION_BATCH";
     static final String SUMMARY_CALL_FAILED = "BATCH_SUMMARY_CALL_FAILED";
 

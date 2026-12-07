@@ -7,6 +7,12 @@ public class ZeebeVariables {
     /** A failed row's reason from the paying bank, by request ID, for the result file (PHEE-486). */
     public static final String REQUEST_ID_ERROR_MAP = "requestIdErrorMap";
 
+    /**
+     * Who the paying bank's transfer of each row actually debited and credited, by request ID (PHEE-486): the
+     * programme's account at that bank, not the programme bank.
+     */
+    public static final String REQUEST_ID_PARTIES_MAP = "requestIdPartiesMap";
+
     private ZeebeVariables(){}
 
     public static final String PURPOSE = "purpose";

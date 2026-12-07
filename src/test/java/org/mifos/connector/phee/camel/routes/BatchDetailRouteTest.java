@@ -43,4 +43,18 @@ class BatchDetailRouteTest {
         assertThat(results).extracting(TransactionResult::getStatus).containsExactly("COMPLETED", "FAILED");
         assertThat(results).extracting(TransactionResult::getErrorDescription).containsExactly(null, "payee is not a customer");
     }
+
+    @Test
+    void theRowsPartiesAreThePayingBanksTransfers() {
+        Transfer transfer = new Transfer();
+        transfer.setPayerDfspId("redbank");
+        transfer.setPayerPartyId("0423810475");
+        transfer.setPayerPartyIdType("MSISDN");
+        transfer.setPayeeDfspId("redbank");
+        transfer.setPayeePartyId("0423810478");
+
+        assertThat(BatchDetailRoute.partiesOf(transfer)).containsExactly(Map.entry("payerDfspId", "redbank"),
+                Map.entry("payerPartyId", "0423810475"), Map.entry("payerPartyIdType", "MSISDN"), Map.entry("payeeDfspId", "redbank"),
+                Map.entry("payeePartyId", "0423810478"));
+    }
 }
