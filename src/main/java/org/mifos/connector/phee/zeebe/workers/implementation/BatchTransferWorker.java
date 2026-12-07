@@ -72,6 +72,43 @@ public class BatchTransferWorker extends BaseWorker {
      */
     static final String PROGRAM_BATCH_ID_HEADER = "X-Program-Batch-ID";
 
+    /** The programme the crediting batch pays, so the paying bank pays from its account there (PHEE-486). */
+    static final String PROGRAM_ID_HEADER = "X-Program-ID";
+
+    /**
+     * The registering institution that owns the programme (PHEE-486). Not {@code X-Registering-Institution-ID}, which
+     * would run the paying bank's GovStack flow.
+     */
+    static final String PROGRAM_INSTITUTION_ID_HEADER = "X-Program-Institution-ID";
+
+    /** bulk-processor's variables for the programme batch's programme and its registering institution. */
+    static final String PROGRAM_ID_VARIABLE = "programId";
+    static final String REGISTERING_INSTITUTE_ID_VARIABLE = "registeringInstituteId";
+
+    /** What the hand-off tells the paying bank about the programme (PHEE-486); any of them may be null. */
+    record Programme(String batchId, String programId, String institutionId) {
+
+        static Programme from(Map<String, Object> variables) {
+            return new Programme(text(variables.get(BATCH_ID)), text(variables.get(PROGRAM_ID_VARIABLE)),
+                    text(variables.get(REGISTERING_INSTITUTE_ID_VARIABLE)));
+        }
+
+        private static String text(Object value) {
+            return value == null || value.toString().isBlank() ? null : value.toString();
+        }
+
+        void addTo(HttpHeaders headers) {
+            if (batchId != null) {
+                headers.set(PROGRAM_BATCH_ID_HEADER, batchId);
+            }
+            // both or neither: the paying bank looks the programme up by the two together
+            if (programId != null && institutionId != null) {
+                headers.set(PROGRAM_ID_HEADER, programId);
+                headers.set(PROGRAM_INSTITUTION_ID_HEADER, institutionId);
+            }
+        }
+    }
+
     /** The columns bulk-processor's intake accepts (its {@code csv.columnNames}), in its order. */
     static final List<String> INTAKE_COLUMNS = List.of("id", "request_id", "payment_mode", "payer_identifier_type",
             "payer_identifier", "payee_identifier_type", "payee_identifier", "amount", "currency", "note");
@@ -135,9 +172,8 @@ public class BatchTransferWorker extends BaseWorker {
                 String handOffCsv = handOffCsv(csvMapper, transactionList);
                 writeCsvToFile(handOffCsv, filePath);
                 String clientCorrelationId = String.valueOf(UUID.randomUUID());
-                String programBatchId = variables.get(BATCH_ID) == null ? null : variables.get(BATCH_ID).toString();
                 String batchId = invokeBatchTransactionApi(fileName, handOffCsv, filePath, clientCorrelationId, debulkingDfspId, payeeDfspId,
-                        programBatchId);
+                        Programme.from(variables));
                 logger.info("invokeBatchTransactionApi: {}", batchId);
                 if(!ObjectUtils.isEmpty(batchId)){
                     variables.put(INIT_BATCH_TRANSFER_SUCCESS, true);
@@ -174,21 +210,21 @@ public class BatchTransferWorker extends BaseWorker {
         return mapping != null;
     }
     public String invokeBatchTransactionApi(String filename, String csvData, String filePath, String clientCorrelationId, String tenant, String payeeDfspId,
-            String programBatchId) throws Exception {
+            Programme programme) throws Exception {
         String signature = generateSignature(clientCorrelationId, tenant, csvData, true, filePath);
         String batchTransactionUrl = bulkProcessorProperties.batchTransactionUrl();
         String url = UriComponentsBuilder.fromHttpUrl(batchTransactionUrl)
                 .queryParam("type", "csv").toUriString();
 
         HttpEntity<MultiValueMap<String, Object>> requestEntity = createHttpEntity(filename, filePath, clientCorrelationId, tenant, payeeDfspId,
-                programBatchId, signature);
+                programme, signature);
         return executeBatchTransactionRequest(url, requestEntity);
     }
 
 
 
     private HttpEntity<MultiValueMap<String, Object>> createHttpEntity(String filename, String filePath, String clientCorrelationId, String tenant,
-            String payeeDfspId, String programBatchId, String signature) {
+            String payeeDfspId, Programme programme, String signature) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
         headers.set("purpose", "test payment");
@@ -200,9 +236,7 @@ public class BatchTransferWorker extends BaseWorker {
         if(payeeDfspId != null){
             headers.set("X-PayeeDFSP-ID", payeeDfspId);
         }
-        if (programBatchId != null) {
-            headers.set(PROGRAM_BATCH_ID_HEADER, programBatchId);
-        }
+        programme.addTo(headers);
 
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
         // a file part: bulk-processor reads multipart "data" as a file (since its Java 21 migration), and a plain text
