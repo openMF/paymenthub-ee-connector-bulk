@@ -49,7 +49,7 @@ public class BatchSummaryWorker extends BaseWorker {
     @Autowired
     private OperationsAppTokens operationsAppTokens;
 
-    /** The verifying RestTemplate: this call carries the tenant's token (PHEE-412). */
+    /** The verifying RestTemplate: this call carries the tenant's token (PHEE-486). */
     @Autowired
     private RestTemplate restTemplate;
 
@@ -117,7 +117,7 @@ public class BatchSummaryWorker extends BaseWorker {
     static final String SUMMARY_CALL_FAILED = "BATCH_SUMMARY_CALL_FAILED";
 
     public SummaryResponse callApi(String batchId, String tenant) {
-        // the Operations app (bff) keeps the figures the importer derives from the transfers (PHEE-412); it needs a
+        // the Operations app (bff) keeps the figures the importer derives from the transfers (PHEE-486); it needs a
         // token once rest.authorization.enabled is on
         String apiUrl = UriComponentsBuilder.fromHttpUrl(operationsAppProperties.batchSummaryUrl()).queryParam("batchId", batchId)
                 .toUriString();

@@ -53,7 +53,7 @@ public class BatchDetailWorker extends BaseWorker {
                 return;
             }
             Exchange exchange = new DefaultExchange(camelContext);
-            // the batch the hand-off created, read as the tenant it was created under (PHEE-412)
+            // the batch the hand-off created, read as the tenant it was created under (PHEE-486)
             exchange.setProperty(BATCH_ID, destination.get().batchId());
             exchange.setProperty(PAGE_NO, pageNumber);
             exchange.setProperty(PAGE_SIZE, pageSize);

@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
-/** The batch detail is read from the Operations app (bff), whose pages count from 0 (PHEE-412). */
+/** The batch detail is read from the Operations app (bff), whose pages count from 0 (PHEE-486). */
 class BatchDetailRouteTest {
 
     @Test

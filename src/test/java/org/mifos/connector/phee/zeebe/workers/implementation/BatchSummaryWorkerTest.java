@@ -88,7 +88,7 @@ class BatchSummaryWorkerTest {
         assertThat(response.errorDescription()).startsWith("Batch summary call failed:");
     }
 
-    /** The summary comes from the Operations app (bff), with the tenant's token (PHEE-412). */
+    /** The summary comes from the Operations app (bff), with the tenant's token (PHEE-486). */
     private static void useBff(BatchSummaryWorker worker, String contactpoint) {
         ReflectionTestUtils.setField(worker, "operationsAppProperties", new OperationsAppProperties(contactpoint, "u", "p",
                 new OperationsAppProperties.Endpoints("/oauth/token", "/api/v1/batch", "/api/v1/batch/detail")));

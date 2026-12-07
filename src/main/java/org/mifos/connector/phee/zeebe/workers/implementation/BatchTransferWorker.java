@@ -123,7 +123,7 @@ public class BatchTransferWorker extends BaseWorker {
                 logger.info("invokeBatchTransactionApi: {}", batchId);
                 if(!ObjectUtils.isEmpty(batchId)){
                     variables.put(INIT_BATCH_TRANSFER_SUCCESS, true);
-                    // the batch summary and detail are read for the batch this hand-off created (PHEE-412)
+                    // the batch summary and detail are read for the batch this hand-off created (PHEE-486)
                     variables.put(DESTINATION_BATCH_ID, batchId);
                     variables.put(DESTINATION_TENANT, debulkingDfspId);
                     logger.info("Source batchId: {}", variables.get(BATCH_ID));
@@ -207,7 +207,7 @@ public class BatchTransferWorker extends BaseWorker {
 
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
         // a file part: bulk-processor reads multipart "data" as a file (since its Java 21 migration), and a plain text
-        // field was refused with 400 "No file was uploaded with the request", so the hand-off never started (PHEE-412)
+        // field was refused with 400 "No file was uploaded with the request", so the hand-off never started (PHEE-486)
         body.add("data", new FileSystemResource(filePath));
 
         return new HttpEntity<>(body, headers);

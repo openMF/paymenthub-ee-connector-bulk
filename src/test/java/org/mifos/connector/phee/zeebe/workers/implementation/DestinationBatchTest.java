@@ -6,7 +6,7 @@ import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-/** Summary and detail read the batch the hand-off created, as the tenant it was created under (PHEE-412). */
+/** Summary and detail read the batch the hand-off created, as the tenant it was created under (PHEE-486). */
 class DestinationBatchTest {
 
     private static Map<String, Object> variables(Object... keysAndValues) {

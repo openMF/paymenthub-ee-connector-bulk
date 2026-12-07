@@ -9,7 +9,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * The batch the hand-off created in bulk-processor, and the tenant it was created under (PHEE-412). Its summary and
+ * The batch the hand-off created in bulk-processor, and the tenant it was created under (PHEE-486). Its summary and
  * detail are read from the Operations app as that tenant: the hand-off posts under the debulking DFSP, which a payment
  * mode can set to a tenant other than the submitting one. There is no fallback to the source batch: without a
  * destination batch the hand-off didn't start, and the source batch's figures are other sub-batches'.

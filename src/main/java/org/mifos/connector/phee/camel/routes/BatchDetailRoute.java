@@ -203,7 +203,7 @@ public class BatchDetailRoute extends BaseRouteBuilder {
     /**
      * The Operations app's batch-detail URL for one page. The worker counts pages from 1, as mock-payment-schema did;
      * the bff counts them from 0, so page 1 was its second page and a batch's first transfers were never read
-     * (PHEE-412).
+     * (PHEE-486).
      */
     static String bffDetailUrl(String batchDetailUrl, String batchId, int workerPage, String pageSize) {
         return UriComponentsBuilder.fromHttpUrl(batchDetailUrl).queryParam("batchId", batchId).queryParam("pageNo", Math.max(workerPage - 1, 0))
