@@ -13,6 +13,13 @@ public class ZeebeVariables {
      */
     public static final String REQUEST_ID_PARTIES_MAP = "requestIdPartiesMap";
 
+    /**
+     * The file in the bucket with the paying bank's outcome of each row of a hand-off: status, a failed row's reason and
+     * who it debited and credited, by request ID (PHEE-486). The three maps were variables of one complete command, and a
+     * large hand-off's outcomes didn't fit Zeebe's message limit (about 60,000 rows reach the 4 MB default).
+     */
+    public static final String HAND_OFF_OUTCOMES_FILE = "handOffOutcomesFile";
+
     private ZeebeVariables(){}
 
     public static final String PURPOSE = "purpose";

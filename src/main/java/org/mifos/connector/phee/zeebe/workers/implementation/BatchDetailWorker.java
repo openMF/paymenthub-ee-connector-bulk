@@ -3,9 +3,17 @@ package org.mifos.connector.phee.zeebe.workers.implementation;
 import org.apache.camel.Exchange;
 import org.apache.camel.support.DefaultExchange;
 import org.mifos.connector.phee.camel.routes.RouteId;
+import org.mifos.connector.phee.file.FileTransferService;
 import org.mifos.connector.phee.zeebe.workers.BaseWorker;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -18,6 +26,7 @@ import static org.mifos.connector.phee.zeebe.ZeebeVariables.ERROR_CODE;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.ERROR_DESCRIPTION;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.FAILED_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.FILE_NAME;
+import static org.mifos.connector.phee.zeebe.ZeebeVariables.HAND_OFF_OUTCOMES_FILE;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.ONGOING_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.PAGE_NO;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.PAGE_SIZE;
@@ -37,6 +46,19 @@ public class BatchDetailWorker extends BaseWorker {
 
     /** A bound on the pages one job reads, so a bff that keeps answering doesn't keep the job forever. */
     static final int MAX_PAGES = 1000;
+
+    /**
+     * How long one job may run: every page is read in it, up to {@link #MAX_PAGES}. Zeebe's default of 5 minutes handed
+     * a long read to another worker while the first was still reading.
+     */
+    static final java.time.Duration JOB_TIMEOUT = java.time.Duration.ofMinutes(30);
+
+    @Autowired
+    @Qualifier("awsStorage")
+    private FileTransferService fileTransferService;
+
+    @Value("${application.bucket-name}")
+    private String bucketName;
 
     /** How long Zeebe waits before retrying a read whose page failed. */
     static final java.time.Duration RETRY_BACKOFF = java.time.Duration.ofSeconds(30);
@@ -62,7 +84,7 @@ public class BatchDetailWorker extends BaseWorker {
                 variables.put(BATCH_DETAIL_SUCCESS, false);
                 variables.put(ERROR_CODE, "NO_DESTINATION_BATCH");
                 variables.put(ERROR_DESCRIPTION, "No destination batch: the hand-off to bulk-processor did not start");
-                client.newCompleteCommand(job.getKey()).variables(variables).send();
+                client.newCompleteCommand(job.getKey()).variables(variables).send().join();
                 return;
             }
             // Every page, in this one job: the BPMN runs batchDetails once, and one page of 5 was all that was read, so
@@ -135,13 +157,26 @@ public class BatchDetailWorker extends BaseWorker {
             variables.put(FAILED_TRANSACTION_COUNT, exchange.getProperty(FAILED_TRANSACTION_COUNT));
             variables.put(ONGOING_TRANSACTION_COUNT, exchange.getProperty(ONGOING_TRANSACTION_COUNT));
             variables.put(PAGE_NO, pageNumber + 1);
-            variables.put(REQUEST_ID_STATUS_MAP, exchange.getProperty(REQUEST_ID_STATUS_MAP));
-            variables.put(REQUEST_ID_ERROR_MAP, exchange.getProperty(REQUEST_ID_ERROR_MAP));
-            variables.put(REQUEST_ID_PARTIES_MAP, exchange.getProperty(REQUEST_ID_PARTIES_MAP));
+            // the outcomes go in a file and the job names it: as variables, a large hand-off's didn't fit one message
+            variables.remove(REQUEST_ID_STATUS_MAP);
+            variables.remove(REQUEST_ID_ERROR_MAP);
+            variables.remove(REQUEST_ID_PARTIES_MAP);
+            if (outcomes != null && !outcomes.isEmpty()) {
+                variables.put(HAND_OFF_OUTCOMES_FILE, uploadOutcomes((String) variables.get(FILE_NAME), exchange));
+            }
 
-            // joined: a command the broker refuses (too large a message) is seen, not lost
             client.newCompleteCommand(job.getKey()).variables(variables).send().join();
-        });
+        }, JOB_TIMEOUT);
 
+    }
+
+    /** Writes the rows' outcomes to the bucket and returns the file's name; a failure fails the job, which is retried. */
+    private String uploadOutcomes(String subBatchFile, Exchange exchange) throws IOException {
+        String name = HandOffOutcomes.fileName(subBatchFile);
+        File file = new File(name);
+        Files.writeString(file.toPath(), HandOffOutcomes.json(objectMapper, (Map<?, ?>) exchange.getProperty(REQUEST_ID_STATUS_MAP),
+                (Map<?, ?>) exchange.getProperty(REQUEST_ID_ERROR_MAP), (Map<?, ?>) exchange.getProperty(REQUEST_ID_PARTIES_MAP)),
+                StandardCharsets.UTF_8);
+        return fileTransferService.uploadFile(file, bucketName);
     }
 }
