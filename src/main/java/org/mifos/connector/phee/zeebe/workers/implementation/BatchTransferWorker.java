@@ -171,9 +171,10 @@ public class BatchTransferWorker extends BaseWorker {
                 // them on-us; they were rewritten to mojaloop (PHEE-486)
                 String handOffCsv = handOffCsv(csvMapper, transactionList);
                 writeCsvToFile(handOffCsv, filePath);
-                String clientCorrelationId = String.valueOf(UUID.randomUUID());
+                Programme programme = Programme.from(variables);
+                String clientCorrelationId = handOffCorrelationId(programme.batchId(), fileName);
                 String batchId = invokeBatchTransactionApi(fileName, handOffCsv, filePath, clientCorrelationId, debulkingDfspId, payeeDfspId,
-                        Programme.from(variables));
+                        programme);
                 logger.info("invokeBatchTransactionApi: {}", batchId);
                 if(!ObjectUtils.isEmpty(batchId)){
                     variables.put(INIT_BATCH_TRANSFER_SUCCESS, true);
@@ -184,9 +185,22 @@ public class BatchTransferWorker extends BaseWorker {
                     logger.info("Destination batchId: {}", batchId);
                 }
             }
-            client.newCompleteCommand(job.getKey()).variables(variables).send();
+            // joined: a completion that was lost left the job to time out and run again (PHEE-486)
+            client.newCompleteCommand(job.getKey()).variables(variables).send().join();
         });
 
+    }
+
+    /**
+     * The hand-off's {@code X-CorrelationID}: the same for every attempt at one sub-batch, so the paying bank answers a
+     * retried hand-off with the crediting batch the first attempt started. It was random for each attempt, and every
+     * retry started another crediting batch with the same rows (PHEE-486). Random when there is no programme batch.
+     */
+    static String handOffCorrelationId(String programmeBatchId, String subBatchFile) {
+        if (programmeBatchId == null || programmeBatchId.isBlank()) {
+            return UUID.randomUUID().toString();
+        }
+        return UUID.nameUUIDFromBytes(("hand-off|" + programmeBatchId + "|" + subBatchFile).getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     private void writeCsvToFile(String csvData, String filePath) throws IOException {
