@@ -90,10 +90,16 @@ class BatchSummaryWorkerTest {
 
     /** The summary comes from the Operations app (bff), with the tenant's token (PHEE-486). */
     private static void useBff(BatchSummaryWorker worker, String contactpoint) {
-        ReflectionTestUtils.setField(worker, "operationsAppProperties", new OperationsAppProperties(contactpoint, "u", "p",
-                new OperationsAppProperties.Endpoints("/oauth/token", "/api/v1/batch", "/api/v1/batch/detail")));
+        OperationsAppProperties operationsApp = new OperationsAppProperties(contactpoint, "u", "p",
+                new OperationsAppProperties.Endpoints("/oauth/token", "/api/v1/batch", "/api/v1/batch/detail"));
+        ReflectionTestUtils.setField(worker, "operationsAppProperties", operationsApp);
+        ReflectionTestUtils.setField(worker, "handOffTargets", new org.mifos.connector.phee.config.HandOffTargets(null,
+                new org.mifos.connector.phee.config.BulkProcessorProperties("https://bp",
+                        new org.mifos.connector.phee.config.BulkProcessorProperties.Endpoints("/batchtransactions")),
+                operationsApp));
         OperationsAppTokens tokens = mock(OperationsAppTokens.class);
-        when(tokens.accessToken(anyString())).thenAnswer(a -> "token-" + a.getArgument(0));
+        when(tokens.accessToken(org.mockito.ArgumentMatchers.any(org.mifos.connector.phee.config.HandOffTargets.Target.class)))
+                .thenAnswer(a -> "token-" + a.<org.mifos.connector.phee.config.HandOffTargets.Target>getArgument(0).tenant());
         ReflectionTestUtils.setField(worker, "operationsAppTokens", tokens);
     }
 }

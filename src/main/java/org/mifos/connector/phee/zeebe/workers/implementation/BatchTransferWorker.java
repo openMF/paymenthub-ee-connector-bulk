@@ -16,7 +16,7 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 import org.mifos.connector.common.util.JsonWebSignature;
-import org.mifos.connector.phee.config.BulkProcessorProperties;
+import org.mifos.connector.phee.config.HandOffTargets;
 import org.mifos.connector.phee.config.PaymentModeConfiguration;
 import org.mifos.connector.phee.config.PaymentModeMapping;
 import org.mifos.connector.phee.file.FileTransferService;
@@ -123,8 +123,9 @@ public class BatchTransferWorker extends BaseWorker {
     @Value("${config.completion-threshold-check.wait-timer}")
     private String waitTimer;
 
+
     @Autowired
-    private BulkProcessorProperties bulkProcessorProperties;
+    private HandOffTargets handOffTargets;
 
     @Autowired
     @Qualifier("trustAllRestTemplate")
@@ -225,8 +226,11 @@ public class BatchTransferWorker extends BaseWorker {
     }
     public String invokeBatchTransactionApi(String filename, String csvData, String filePath, String clientCorrelationId, String tenant, String payeeDfspId,
             Programme programme) throws Exception {
+        // the paying bank's bulk-processor, as its tenant there, where hand-off.banks says it is (PHEE-486)
+        HandOffTargets.Target target = handOffTargets.of(tenant);
+        tenant = target.tenant();
         String signature = generateSignature(clientCorrelationId, tenant, csvData, true, filePath);
-        String batchTransactionUrl = bulkProcessorProperties.batchTransactionUrl();
+        String batchTransactionUrl = target.batchTransactionUrl();
         String url = UriComponentsBuilder.fromHttpUrl(batchTransactionUrl)
                 .queryParam("type", "csv").toUriString();
 

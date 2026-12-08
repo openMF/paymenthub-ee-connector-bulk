@@ -1,6 +1,7 @@
 package org.mifos.connector.phee.zeebe.workers.implementation;
 
 import org.mifos.connector.phee.config.OperationsAppProperties;
+import org.mifos.connector.phee.config.HandOffTargets;
 import org.mifos.connector.phee.config.OperationsAppTokens;
 import org.mifos.connector.phee.schema.BatchDTO;
 import org.mifos.connector.phee.zeebe.workers.BaseWorker;
@@ -48,6 +49,9 @@ public class BatchSummaryWorker extends BaseWorker {
 
     @Autowired
     private OperationsAppTokens operationsAppTokens;
+
+    @Autowired
+    private HandOffTargets handOffTargets;
 
     /** The verifying RestTemplate: this call carries the tenant's token (PHEE-486). */
     @Autowired
@@ -166,16 +170,16 @@ public class BatchSummaryWorker extends BaseWorker {
     static final String NO_DESTINATION_BATCH = "NO_DESTINATION_BATCH";
     static final String SUMMARY_CALL_FAILED = "BATCH_SUMMARY_CALL_FAILED";
 
-    public SummaryResponse callApi(String batchId, String tenant) {
+    public SummaryResponse callApi(String batchId, String bank) {
         // the Operations app (bff) keeps the figures the importer derives from the transfers (PHEE-486); it needs a
-        // token once rest.authorization.enabled is on
-        String apiUrl = UriComponentsBuilder.fromHttpUrl(operationsAppProperties.batchSummaryUrl()).queryParam("batchId", batchId)
-                .toUriString();
+        // token once rest.authorization.enabled is on. The bank's own, where hand-off.banks says it is
+        HandOffTargets.Target target = handOffTargets.of(bank);
+        String apiUrl = UriComponentsBuilder.fromHttpUrl(target.batchSummaryUrl()).queryParam("batchId", batchId).toUriString();
         try {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.set("Platform-TenantId", tenant);
-            headers.setBearerAuth(operationsAppTokens.accessToken(tenant));
+            headers.set("Platform-TenantId", target.tenant());
+            headers.setBearerAuth(operationsAppTokens.accessToken(target));
             ResponseEntity<BatchDTO> response = restTemplate.exchange(apiUrl, HttpMethod.GET, new HttpEntity<>(headers), BatchDTO.class);
             logger.debug("Batch summary for {}: {}", batchId, response.getBody());
             return new SummaryResponse(response.getBody(), null, null);

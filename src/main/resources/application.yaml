@@ -61,6 +61,18 @@ bulk-processor:
   endpoints:
     batch-transaction: "/batchtransactions"
 
+# Where each contracted bank is reached for a CLOSEDLOOP hand-off (PHEE-486). A bank not listed, and any field left
+# out, is this Payment Hub's: bulk-processor.contactpoint, operations-app.contactpoint and its credentials, with the
+# bank's name as the tenant. A bank on another Payment Hub:
+#hand-off:
+#  banks:
+#    bluebank:
+#      bulk-processor-url: "https://bulk.bluebank.example"
+#      operations-app-url: "https://ops.bluebank.example"
+#      tenant: "bluebank"
+#      username: "programme"
+#      password: "..."
+
 
 payment-mode:
   default: "MOJALOOP"

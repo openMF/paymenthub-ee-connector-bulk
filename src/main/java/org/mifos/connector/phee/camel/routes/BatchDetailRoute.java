@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.camel.Exchange;
 import org.apache.camel.LoggingLevel;
 import org.mifos.connector.phee.config.OperationsAppProperties;
+import org.mifos.connector.phee.config.HandOffTargets;
 import org.mifos.connector.phee.config.OperationsAppTokens;
 import org.mifos.connector.phee.schema.BatchDetailResponse;
 import org.mifos.connector.phee.schema.Transaction;
@@ -57,6 +58,9 @@ public class BatchDetailRoute extends BaseRouteBuilder {
     @Autowired
     public OperationsAppTokens operationsAppTokens;
 
+    @Autowired
+    public HandOffTargets handOffTargets;
+
 
     @Override
     public void configure() throws Exception {
@@ -85,11 +89,13 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                     String pageNo = exchange.getProperty(PAGE_NO, String.class);
                     String pageSize = exchange.getProperty("pageSize", String.class);
                     String tenantId = exchange.getProperty("tenantId", String.class);
-                    String url = bffDetailUrl(operationsAppProperties.batchDetailUrl(), batchId, Integer.parseInt(pageNo), pageSize);
+                    // the paying bank's operations app, where hand-off.banks says it is (PHEE-486)
+                    HandOffTargets.Target target = handOffTargets.of(tenantId);
+                    String url = bffDetailUrl(target.batchDetailUrl(), batchId, Integer.parseInt(pageNo), pageSize);
                     exchange.getIn().setHeader(Exchange.HTTP_URI, url);
-                    exchange.getIn().setHeader("Platform-TenantId", tenantId);
+                    exchange.getIn().setHeader("Platform-TenantId", target.tenant());
                     // the BFF needs a token once rest.authorization.enabled is true
-                    exchange.getIn().setHeader("Authorization", "Bearer " + operationsAppTokens.accessToken(tenantId));
+                    exchange.getIn().setHeader("Authorization", "Bearer " + operationsAppTokens.accessToken(target));
                     logger.info("Calling operations-app batch detail: {} tenant: {}", url, tenantId);
                 })
                 .toD("${header.CamelHttpUri}")
