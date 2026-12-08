@@ -173,10 +173,17 @@ public class BatchDetailWorker extends BaseWorker {
     /** Writes the rows' outcomes to the bucket and returns the file's name; a failure fails the job, which is retried. */
     private String uploadOutcomes(String subBatchFile, Exchange exchange) throws IOException {
         String name = HandOffOutcomes.fileName(subBatchFile);
-        File file = new File(name);
-        Files.writeString(file.toPath(), HandOffOutcomes.json(objectMapper, (Map<?, ?>) exchange.getProperty(REQUEST_ID_STATUS_MAP),
-                (Map<?, ?>) exchange.getProperty(REQUEST_ID_ERROR_MAP), (Map<?, ?>) exchange.getProperty(REQUEST_ID_PARTIES_MAP)),
-                StandardCharsets.UTF_8);
-        return fileTransferService.uploadFile(file, bucketName);
+        // in a directory of its own, deleted whether the upload worked or not: the file holds payers and payees
+        java.nio.file.Path dir = Files.createTempDirectory("outcomes");
+        File file = dir.resolve(name).toFile();
+        try {
+            Files.writeString(file.toPath(), HandOffOutcomes.json(objectMapper, (Map<?, ?>) exchange.getProperty(REQUEST_ID_STATUS_MAP),
+                    (Map<?, ?>) exchange.getProperty(REQUEST_ID_ERROR_MAP), (Map<?, ?>) exchange.getProperty(REQUEST_ID_PARTIES_MAP)),
+                    StandardCharsets.UTF_8);
+            return fileTransferService.uploadFile(file, bucketName);
+        } finally {
+            Files.deleteIfExists(file.toPath());
+            Files.deleteIfExists(dir);
+        }
     }
 }

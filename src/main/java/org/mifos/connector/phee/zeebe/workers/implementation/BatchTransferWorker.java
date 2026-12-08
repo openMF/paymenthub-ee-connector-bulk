@@ -48,8 +48,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.InvalidKeyException;
-import java.security.KeyManagementException;
-import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.spec.InvalidKeySpecException;
 import java.util.ArrayList;
@@ -127,9 +125,18 @@ public class BatchTransferWorker extends BaseWorker {
     @Autowired
     private HandOffTargets handOffTargets;
 
+    /** For this Payment Hub's own bulk-processor, whose certificate is self-signed on a local deployment. */
     @Autowired
     @Qualifier("trustAllRestTemplate")
     private RestTemplate restTemplate;
+
+    /**
+     * For a bank's bulk-processor on another Payment Hub (hand-off.banks): its certificate is checked, as the batch file
+     * of payees and amounts goes to it (PHEE-486).
+     */
+    @Autowired
+    @Qualifier("restTemplate")
+    private RestTemplate verifyingRestTemplate;
 
     @Value("${json_web_signature.privateKey}")
     private String privateKeyString;
@@ -236,7 +243,7 @@ public class BatchTransferWorker extends BaseWorker {
 
         HttpEntity<MultiValueMap<String, Object>> requestEntity = createHttpEntity(filename, filePath, clientCorrelationId, tenant, payeeDfspId,
                 programme, signature);
-        return executeBatchTransactionRequest(url, requestEntity);
+        return executeBatchTransactionRequest(target.thisHub() ? restTemplate : verifyingRestTemplate, url, requestEntity);
     }
 
 
@@ -264,8 +271,9 @@ public class BatchTransferWorker extends BaseWorker {
         return new HttpEntity<>(body, headers);
     }
 
-    private String executeBatchTransactionRequest(String url, HttpEntity<MultiValueMap<String, Object>> requestEntity) throws JsonProcessingException, NoSuchAlgorithmException, KeyStoreException, KeyManagementException {
-        ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.POST, requestEntity, String.class);
+    private String executeBatchTransactionRequest(RestTemplate client, String url, HttpEntity<MultiValueMap<String, Object>> requestEntity)
+            throws JsonProcessingException {
+        ResponseEntity<String> response = client.exchange(url, HttpMethod.POST, requestEntity, String.class);
 
         String batchTransactionResponse = response != null ? response.getBody() : null;
         JsonNode jsonNode = objectMapper.readTree(batchTransactionResponse);

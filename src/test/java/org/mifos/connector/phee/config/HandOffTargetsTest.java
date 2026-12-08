@@ -64,4 +64,18 @@ class HandOffTargetsTest {
         assertThat(handOff.banks().get("bluebank").bulkProcessorUrl()).isEqualTo("https://bp.bluebank.example");
         assertThat(handOff.banks().get("bluebank").tenant()).isEqualTo("blue1");
     }
+
+    @Test
+    void onlyABankWithItsOwnBulkProcessorIsElsewhere_andNoTargetPrintsItsPassword() {
+        HandOffProperties handOff = new HandOffProperties(Map.of(
+                "bluebank", new HandOffProperties.Bank("https://bp.bluebank.example", null, null, "programme", "secret"),
+                "redbank", new HandOffProperties.Bank(null, null, "red1", null, null)));
+        HandOffTargets targets = new HandOffTargets(handOff, bulkProcessor, operationsApp);
+
+        assertThat(targets.of("bluebank").thisHub()).isFalse();
+        assertThat(targets.of("redbank").thisHub()).isTrue();
+        assertThat(targets.of("greenbank").thisHub()).isTrue();
+        assertThat(targets.of("bluebank").toString()).doesNotContain("secret").contains("password=****");
+        assertThat(handOff.banks().get("bluebank").toString()).doesNotContain("secret");
+    }
 }

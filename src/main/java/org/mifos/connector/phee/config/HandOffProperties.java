@@ -17,5 +17,13 @@ public record HandOffProperties(Map<String, Bank> banks) {
         banks = banks == null ? Map.of() : Map.copyOf(banks);
     }
 
-    public record Bank(String bulkProcessorUrl, String operationsAppUrl, String tenant, String username, String password) {}
+    public record Bank(String bulkProcessorUrl, String operationsAppUrl, String tenant, String username, String password) {
+
+        /** Without the password, which a log line or exception message would otherwise print. */
+        @Override
+        public String toString() {
+            return "Bank[bulkProcessorUrl=" + bulkProcessorUrl + ", operationsAppUrl=" + operationsAppUrl + ", tenant=" + tenant
+                    + ", username=" + username + ", password=****]";
+        }
+    }
 }
