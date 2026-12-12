@@ -25,8 +25,7 @@ import org.springframework.context.annotation.Configuration;
 class ShippedConfigBindsTest {
 
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties({ OperationsAppProperties.class, MockPaymentSchemaProperties.class,
-            BulkProcessorProperties.class, ChannelProperties.class })
+    @EnableConfigurationProperties({ OperationsAppProperties.class, BulkProcessorProperties.class })
     static class AllRecords {}
 
     @Configuration(proxyBeanMethods = false)
@@ -34,21 +33,12 @@ class ShippedConfigBindsTest {
     static class OnlyOperationsApp {}
 
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties(MockPaymentSchemaProperties.class)
-    static class OnlyMockPaymentSchema {}
-
-    @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(BulkProcessorProperties.class)
     static class OnlyBulkProcessor {}
 
-    @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties(ChannelProperties.class)
-    static class OnlyChannel {}
-
     /** One configuration class per record, keyed by the prefix that record binds. */
-    private static final Map<String, Class<?>> ONE_RECORD_EACH = Map.of("operations-app", OnlyOperationsApp.class,
-            "mock-payment-schema", OnlyMockPaymentSchema.class, "bulk-processor", OnlyBulkProcessor.class, "channel",
-            OnlyChannel.class);
+    private static final Map<String, Class<?>> ONE_RECORD_EACH = Map.of("operations-app", OnlyOperationsApp.class, "bulk-processor",
+            OnlyBulkProcessor.class);
 
     private ApplicationContextRunner runner() {
         return new ApplicationContextRunner().withConfiguration(
@@ -69,15 +59,8 @@ class ShippedConfigBindsTest {
             assertThat(operations.authUrl()).isEqualTo("https://ops-bk.mifos.gazelle.test/oauth/token");
             assertThat(operations.batchSummaryUrl()).isEqualTo("https://ops-bk.mifos.gazelle.test/api/v1/batch");
             assertThat(operations.batchDetailUrl()).isEqualTo("https://ops-bk.mifos.gazelle.test/api/v1/batch/detail");
-            MockPaymentSchemaProperties mock = context.getBean(MockPaymentSchemaProperties.class);
-            assertThat(mock.batchSummaryUrl()).isEqualTo("http://paymenthub-ee-connector-mock-payment-schema:8080/mockapi/v1/batch/summary");
-            assertThat(mock.batchDetailUrl()).isEqualTo("http://paymenthub-ee-connector-mock-payment-schema:8080/mockapi/v1/batch/detail");
             BulkProcessorProperties bulkProcessor = context.getBean(BulkProcessorProperties.class);
             assertThat(bulkProcessor.batchTransactionUrl()).isEqualTo("https://paymenthub-ee-bulk-processor:8443/batchtransactions");
-            assertThat(bulkProcessor.batchExecutionUrl())
-                    .isEqualTo("https://paymenthub-ee-bulk-processor:8443/batchtransactions/execution");
-            assertThat(context.getBean(ChannelProperties.class).transferUrl())
-                    .isEqualTo("https://paymenthub-ee-connector-channel:8443/channel/transfer");
         });
     }
 
@@ -105,9 +88,10 @@ class ShippedConfigBindsTest {
 
     @Test
     void aValueSetToNothingOnAStringFieldIsAcceptedJustAsItWasBefore() {
-        withShippedYaml().withUserConfiguration(OnlyChannel.class).withPropertyValues("channel.endpoints.transfer=").run(context -> {
-            assertThat(context).hasNotFailed();
-            assertThat(context.getBean(ChannelProperties.class).endpoints().transfer()).isEmpty();
-        });
+        withShippedYaml().withUserConfiguration(OnlyBulkProcessor.class).withPropertyValues("bulk-processor.endpoints.batch-transaction=")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(BulkProcessorProperties.class).endpoints().batchTransaction()).isEmpty();
+                });
     }
 }

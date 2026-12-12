@@ -11,14 +11,9 @@ import org.springframework.validation.annotation.Validated;
 public record BulkProcessorProperties(@NotNull String contactpoint,
         @NotNull @Valid Endpoints endpoints) {
 
-    public record Endpoints(@NotNull String batchTransaction,
-            @NotNull String batchExecution) {}
+    public record Endpoints(@NotNull String batchTransaction) {}
 
     public String batchTransactionUrl() {
         return contactpoint + endpoints.batchTransaction();
-    }
-
-    public String batchExecutionUrl() {
-        return contactpoint + endpoints.batchExecution();
     }
 }

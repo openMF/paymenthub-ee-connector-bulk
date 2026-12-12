@@ -4,6 +4,22 @@ public class ZeebeVariables {
 
     public static final String REQUEST_ID_STATUS_MAP = "requestIdStatusMap";
 
+    /** A failed row's reason from the paying bank, by request ID, for the result file (PHEE-486). */
+    public static final String REQUEST_ID_ERROR_MAP = "requestIdErrorMap";
+
+    /**
+     * Who the paying bank's transfer of each row actually debited and credited, by request ID (PHEE-486): the
+     * programme's account at that bank, not the programme bank.
+     */
+    public static final String REQUEST_ID_PARTIES_MAP = "requestIdPartiesMap";
+
+    /**
+     * The file in the bucket with the paying bank's outcome of each row of a hand-off: status, a failed row's reason and
+     * who it debited and credited, by request ID (PHEE-486). The three maps were variables of one complete command, and a
+     * large hand-off's outcomes didn't fit Zeebe's message limit (about 60,000 rows reach the 4 MB default).
+     */
+    public static final String HAND_OFF_OUTCOMES_FILE = "handOffOutcomesFile";
+
     private ZeebeVariables(){}
 
     public static final String PURPOSE = "purpose";
@@ -47,6 +63,10 @@ public class ZeebeVariables {
     public static final String MAX_RETRY_COUNT = "maxRetryCount";
 
     public static final String BATCH_ID = "batchId";
+    /** The batch connector-bulk's hand-off created in bulk-processor: its summary and detail are read (PHEE-486). */
+    public static final String DESTINATION_BATCH_ID = "destinationBatchId";
+    /** The tenant the hand-off created that batch under: the debulking DFSP (PHEE-486). */
+    public static final String DESTINATION_TENANT = "destinationTenant";
 
     public static final String WAIT_TIMER = "waitTimer";
 

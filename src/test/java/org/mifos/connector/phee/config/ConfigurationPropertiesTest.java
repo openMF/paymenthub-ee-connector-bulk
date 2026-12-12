@@ -22,8 +22,7 @@ import org.springframework.core.env.SystemEnvironmentPropertySource;
 class ConfigurationPropertiesTest {
 
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties({ OperationsAppProperties.class, MockPaymentSchemaProperties.class,
-            BulkProcessorProperties.class, ChannelProperties.class })
+    @EnableConfigurationProperties({ OperationsAppProperties.class, BulkProcessorProperties.class })
     static class TestConfig {}
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner().withUserConfiguration(TestConfig.class);
@@ -34,13 +33,8 @@ class ConfigurationPropertiesTest {
             "operations-app.username=mifos", "operations-app.password=password",
             "operations-app.endpoints.auth=/oauth/token", "operations-app.endpoints.batch-summary=/api/v1/batch",
             "operations-app.endpoints.batch-detail=/api/v1/batch/detail",
-            "mock-payment-schema.contactpoint=http://paymenthub-ee-connector-mock-payment-schema:8080",
-            "mock-payment-schema.endpoints.batch-summary=/mockapi/v1/batch/summary",
-            "mock-payment-schema.endpoints.batch-detail=/mockapi/v1/batch/detail",
             "bulk-processor.contactpoint=https://paymenthub-ee-bulk-processor:8443",
-            "bulk-processor.endpoints.batch-transaction=/batchtransactions",
-            "bulk-processor.endpoints.batch-execution=/batchtransactions/execution",
-            "channel.contactpoint=https://paymenthub-ee-connector-channel:8443", "channel.endpoints.transfer=/channel/transfer" };
+            "bulk-processor.endpoints.batch-transaction=/batchtransactions" };
     }
 
     @Test
@@ -51,32 +45,9 @@ class ConfigurationPropertiesTest {
                     .isEqualTo("https://ops-bk.mifos.gazelle.test/api/v1/batch");
             assertThat(context.getBean(OperationsAppProperties.class).batchDetailUrl())
                     .isEqualTo("https://ops-bk.mifos.gazelle.test/api/v1/batch/detail");
-            assertThat(context.getBean(MockPaymentSchemaProperties.class).batchDetailUrl())
-                    .isEqualTo("http://paymenthub-ee-connector-mock-payment-schema:8080/mockapi/v1/batch/detail");
             assertThat(context.getBean(BulkProcessorProperties.class).batchTransactionUrl())
                     .isEqualTo("https://paymenthub-ee-bulk-processor:8443/batchtransactions");
-            assertThat(context.getBean(BulkProcessorProperties.class).batchExecutionUrl())
-                    .isEqualTo("https://paymenthub-ee-bulk-processor:8443/batchtransactions/execution");
-            assertThat(context.getBean(ChannelProperties.class).transferUrl())
-                    .isEqualTo("https://paymenthub-ee-connector-channel:8443/channel/transfer");
         });
-    }
-
-    @Test
-    void aDeletedSectionStopsStartup() {
-        // every channel.* property removed: before the records, the bare @Value on channel.contactpoint and
-        // channel.endpoints.transfer stopped startup, and the records must do the same
-        runner.withPropertyValues("operations-app.contactpoint=https://ops-bk.mifos.gazelle.test",
-                "operations-app.username=mifos", "operations-app.password=password",
-                "operations-app.endpoints.auth=/oauth/token", "operations-app.endpoints.batch-summary=/api/v1/batch",
-                "operations-app.endpoints.batch-detail=/api/v1/batch/detail",
-                "mock-payment-schema.contactpoint=http://mock:8080",
-                "mock-payment-schema.endpoints.batch-summary=/s", "mock-payment-schema.endpoints.batch-detail=/d",
-                "bulk-processor.contactpoint=https://bp:8443", "bulk-processor.endpoints.batch-transaction=/t",
-                "bulk-processor.endpoints.batch-execution=/e").run(context -> {
-                    assertThat(context).hasFailed();
-                    assertThat(context.getStartupFailure()).hasStackTraceContaining("Binding validation errors on channel");
-                });
     }
 
     @Test

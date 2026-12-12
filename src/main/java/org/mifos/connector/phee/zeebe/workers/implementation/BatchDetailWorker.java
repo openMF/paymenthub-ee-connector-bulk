@@ -1,27 +1,22 @@
 package org.mifos.connector.phee.zeebe.workers.implementation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.camel.Exchange;
 import org.apache.camel.support.DefaultExchange;
 import org.mifos.connector.phee.camel.routes.RouteId;
-import org.mifos.connector.phee.config.MockPaymentSchemaProperties;
-import org.mifos.connector.phee.schema.BatchDetailResponse;
-import org.mifos.connector.phee.schema.Transaction;
-import org.mifos.connector.phee.schema.TransactionResult;
+import org.mifos.connector.phee.file.FileTransferService;
 import org.mifos.connector.phee.zeebe.workers.BaseWorker;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestTemplate;
 
-import java.util.ArrayList;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_DETAIL_SUCCESS;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.BATCH_ID;
@@ -31,9 +26,12 @@ import static org.mifos.connector.phee.zeebe.ZeebeVariables.ERROR_CODE;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.ERROR_DESCRIPTION;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.FAILED_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.FILE_NAME;
+import static org.mifos.connector.phee.zeebe.ZeebeVariables.HAND_OFF_OUTCOMES_FILE;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.ONGOING_TRANSACTION_COUNT;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.PAGE_NO;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.PAGE_SIZE;
+import static org.mifos.connector.phee.zeebe.ZeebeVariables.REQUEST_ID_ERROR_MAP;
+import static org.mifos.connector.phee.zeebe.ZeebeVariables.REQUEST_ID_PARTIES_MAP;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.REQUEST_ID_STATUS_MAP;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.TENANT_ID;
 import static org.mifos.connector.phee.zeebe.ZeebeVariables.TOTAL_TRANSACTION;
@@ -42,11 +40,33 @@ import static org.mifos.connector.phee.zeebe.workers.Worker.BATCH_DETAILS;
 
 @Component
 public class BatchDetailWorker extends BaseWorker {
-    @Autowired
-    public MockPaymentSchemaProperties mockPaymentSchemaProperties;
+
+    /** Rows per page when the workflow sets no pageSize; it was 5. */
+    static final int DEFAULT_PAGE_SIZE = 100;
+
+    /** A bound on the pages one job reads, so a bff that keeps answering doesn't keep the job forever. */
+    static final int MAX_PAGES = 1000;
+
+    /**
+     * How long one job may run: every page is read in it, up to {@link #MAX_PAGES}. Zeebe's default of 5 minutes handed
+     * a long read to another worker while the first was still reading.
+     */
+    static final java.time.Duration JOB_TIMEOUT = java.time.Duration.ofMinutes(30);
 
     @Autowired
-    private RestTemplate restTemplate;
+    @Qualifier("awsStorage")
+    private FileTransferService fileTransferService;
+
+    @Value("${application.bucket-name}")
+    private String bucketName;
+
+    /** How long Zeebe waits before retrying a read whose page failed. */
+    static final java.time.Duration RETRY_BACKOFF = java.time.Duration.ofSeconds(30);
+
+    /** Whether to read another page: the last one had rows, fewer than the total are read, and the bound isn't reached. */
+    static boolean morePages(int readOnPage, int readSoFar, int total, int pagesRead) {
+        return readOnPage > 0 && readSoFar < total && pagesRead < MAX_PAGES;
+    }
 
     @Override
     public void setup() {
@@ -55,36 +75,78 @@ public class BatchDetailWorker extends BaseWorker {
             logger.info("Job '{}' started from process '{}' with key {}", job.getType(), job.getBpmnProcessId(), job.getKey());
             Map<String, Object> variables = job.getVariablesAsMap();
 
-            int pageNumber = (int) variables.getOrDefault(PAGE_NO, 1);
-            int pageSize = (int) variables.getOrDefault(PAGE_SIZE, 5);
-            int currentTransactionCount = (int) variables.getOrDefault(CURRENT_TRANSACTION_COUNT, 0);
-            int completedTransactionCount = (int) variables.getOrDefault(COMPLETED_TRANSACTION_COUNT, 0);
-            int failedTransactionCount = (int) variables.getOrDefault(FAILED_TRANSACTION_COUNT, 0);
-            int ongoingTransactionCount = (int) variables.getOrDefault(ONGOING_TRANSACTION_COUNT, 0);
+            int pageSize = (int) variables.getOrDefault(PAGE_SIZE, DEFAULT_PAGE_SIZE);
+            int totalTransactions = variables.get(TOTAL_TRANSACTION) == null ? 0
+                    : Integer.parseInt(String.valueOf(variables.get(TOTAL_TRANSACTION)));
 
+            Optional<DestinationBatch> destination = DestinationBatch.of(variables);
+            if (destination.isEmpty()) {
+                variables.put(BATCH_DETAIL_SUCCESS, false);
+                variables.put(ERROR_CODE, "NO_DESTINATION_BATCH");
+                variables.put(ERROR_DESCRIPTION, "No destination batch: the hand-off to bulk-processor did not start");
+                client.newCompleteCommand(job.getKey()).variables(variables).send().join();
+                return;
+            }
+            // Every page, in this one job: the BPMN runs batchDetails once, and one page of 5 was all that was read, so
+            // rows past the fifth got no outcome (PHEE-486). From page 1 with nothing counted, so a retried job reads
+            // the same.
             Exchange exchange = new DefaultExchange(camelContext);
-            exchange.setProperty(BATCH_ID, variables.get(BATCH_ID));
-            exchange.setProperty(PAGE_NO, pageNumber);
+            // the batch the hand-off created, read as the tenant it was created under (PHEE-486)
+            exchange.setProperty(BATCH_ID, destination.get().batchId());
             exchange.setProperty(PAGE_SIZE, pageSize);
-            exchange.setProperty(TENANT_ID, variables.get(TENANT_ID));
-            exchange.setProperty(TOTAL_TRANSACTION, variables.get(TOTAL_TRANSACTION));
-            exchange.setProperty(CURRENT_TRANSACTION_COUNT, currentTransactionCount);
-            exchange.setProperty(COMPLETED_TRANSACTION_COUNT, completedTransactionCount);
-            exchange.setProperty(FAILED_TRANSACTION_COUNT, failedTransactionCount);
-            exchange.setProperty(ONGOING_TRANSACTION_COUNT, ongoingTransactionCount);
+            exchange.setProperty(TENANT_ID, destination.get().tenant());
+            exchange.setProperty(TOTAL_TRANSACTION, totalTransactions);
+            exchange.setProperty(CURRENT_TRANSACTION_COUNT, 0);
+            exchange.setProperty(COMPLETED_TRANSACTION_COUNT, 0);
+            exchange.setProperty(FAILED_TRANSACTION_COUNT, 0);
+            exchange.setProperty(ONGOING_TRANSACTION_COUNT, 0);
             exchange.setProperty(FILE_NAME, variables.get(FILE_NAME));
-            exchange.setProperty(REQUEST_ID_STATUS_MAP, variables.getOrDefault(REQUEST_ID_STATUS_MAP, new HashMap<>()));
+            exchange.setProperty(REQUEST_ID_STATUS_MAP, new HashMap<String, String>());
+            exchange.setProperty(REQUEST_ID_ERROR_MAP, new HashMap<String, String>());
+            exchange.setProperty(REQUEST_ID_PARTIES_MAP, new HashMap<String, Map<String, String>>());
 
-            sendToCamelRoute(RouteId.BATCH_DETAIL, exchange);
-
-            Boolean reconciliationResult = exchange.getProperty(BATCH_DETAIL_SUCCESS, Boolean.class);
-            boolean isReconciliationSuccess = reconciliationResult != null ? reconciliationResult : false;
+            boolean isReconciliationSuccess;
+            int pageNumber = 1;
+            while (true) {
+                int readBefore = Integer.parseInt(String.valueOf(exchange.getProperty(CURRENT_TRANSACTION_COUNT)));
+                exchange.setProperty(PAGE_NO, pageNumber);
+                sendToCamelRoute(RouteId.BATCH_DETAIL, exchange);
+                Boolean reconciliationResult = exchange.getProperty(BATCH_DETAIL_SUCCESS, Boolean.class);
+                isReconciliationSuccess = reconciliationResult != null && reconciliationResult;
+                int read = Integer.parseInt(String.valueOf(exchange.getProperty(CURRENT_TRANSACTION_COUNT)));
+                if (!isReconciliationSuccess || !morePages(read - readBefore, read, totalTransactions, pageNumber)) {
+                    break;
+                }
+                pageNumber++;
+            }
+            if (!isReconciliationSuccess && exchange.getProperty(ERROR_CODE) != null) {
+                // the bff didn't answer a page (an HTTP error or no answer): it may next time, and the read starts again
+                // from page 1. Completing the job here ended the hand-off as failed, and the paying bank's paid rows were
+                // then closed as failed at the programme bank; Zeebe raises an incident once the retries are spent
+                String reason = "Batch detail page " + pageNumber + " of batch " + destination.get().batchId() + " failed: "
+                        + exchange.getProperty(ERROR_CODE) + " " + exchange.getProperty(ERROR_DESCRIPTION);
+                logger.warn("{}; job {} retried ({} retries left)", reason, job.getKey(), job.getRetries() - 1);
+                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).retryBackoff(RETRY_BACKOFF)
+                        .errorMessage(reason).send().join();
+                return;
+            }
+            Map<?, ?> outcomes = (Map<?, ?>) exchange.getProperty(REQUEST_ID_STATUS_MAP);
+            int distinctRows = outcomes == null ? 0 : outcomes.size();
+            if (isReconciliationSuccess && distinctRows < totalTransactions) {
+                // an empty page or the page limit before the total, or a row on two pages and another on none (the bff's
+                // pages aren't sorted): rows would have no outcome
+                isReconciliationSuccess = false;
+                exchange.setProperty(ERROR_CODE, "BATCH_DETAIL_INCOMPLETE");
+                exchange.setProperty(ERROR_DESCRIPTION, "Read " + distinctRows + " distinct of " + totalTransactions + " transfers ("
+                        + exchange.getProperty(CURRENT_TRANSACTION_COUNT) + " rows) of batch " + destination.get().batchId());
+            }
 
             if (!isReconciliationSuccess) {
                 variables.put(ERROR_CODE, exchange.getProperty(ERROR_CODE));
                 variables.put(ERROR_DESCRIPTION, exchange.getProperty(ERROR_DESCRIPTION));
             }
             else{
+                exchange.setProperty(BATCH_DETAIL_SUCCESS, true);
                 exchange.setProperty(FILE_NAME, variables.get(FILE_NAME));
                 sendToCamelRoute(RouteId.UPLOAD_RESULT_FILE, exchange);
             }
@@ -94,125 +156,34 @@ public class BatchDetailWorker extends BaseWorker {
             variables.put(COMPLETED_TRANSACTION_COUNT, exchange.getProperty(COMPLETED_TRANSACTION_COUNT));
             variables.put(FAILED_TRANSACTION_COUNT, exchange.getProperty(FAILED_TRANSACTION_COUNT));
             variables.put(ONGOING_TRANSACTION_COUNT, exchange.getProperty(ONGOING_TRANSACTION_COUNT));
-            variables.put(PAGE_NO, ++pageNumber);
-            variables.put(REQUEST_ID_STATUS_MAP, exchange.getProperty(REQUEST_ID_STATUS_MAP));
-
-            client.newCompleteCommand(job.getKey()).variables(variables).send();
-        });
-
-    }
-
-    public BatchDetailResponse callApi(String batchId, int pageNo, int pageSize, String tenant) {
-
-        // Set headers
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("Platform-TenantId", tenant);
-
-        // Construct URL with query parameters
-        String apiUrl = String.format("%s?%s=%s&%s=%s&%s=%s",
-                mockPaymentSchemaProperties.batchDetailUrl(),
-                BATCH_ID, batchId,
-                PAGE_NO, pageNo,
-                PAGE_SIZE, pageSize);
-
-        // Construct request entity with headers
-        HttpEntity<String> requestEntity = new HttpEntity<>(headers);
-        BatchDetailResponse batchDetailResponse = null;
-
-        try {
-            // Make the API call
-            ResponseEntity<String> response = restTemplate.exchange(
-                    apiUrl,
-                    HttpMethod.GET,
-                    requestEntity,
-                    String.class
-            );
-            batchDetailResponse = objectMapper.readValue(response.getBody(), BatchDetailResponse.class);
-
-            // Log response
-            logger.debug("Batch detail API response: {}", response.getBody());
-        } catch (Exception e) {
-            // Handle exceptions
-            logger.warn("Exception occurred: " + e.getMessage());
-        }
-        return batchDetailResponse;
-    }
-
-    public void processBatchDetail(String batchId, int pageNo, int pageSize) {
-        String apiResponse = callBatchDetailApi(batchId, pageNo, pageSize);
-        if (apiResponse != null) {
-            handleBatchDetailApiResponse(apiResponse, pageNo, pageSize);
-            uploadResultFile();
-        } else {
-            // Handle API call failure
-            logger.info("CallBatchDetailApi response is null");
-        }
-    }
-
-    private String callBatchDetailApi(String batchId, int pageNo, int pageSize) {
-        // Make API call and return the response as a String
-        // Replace Camel code with your API call logic here
-        return null; // Placeholder for API response (replace with actual logic)
-    }
-    private void handleBatchDetailApiResponse(String apiResponse, int pageNo, int pageSize) {
-        try {
-            BatchDetailResponse batchDetailResponse = objectMapper.readValue(apiResponse, BatchDetailResponse.class);
-            // Process batch details and update properties accordingly
-            // Logic from direct:batch-detail-response-handler can be moved here
-            // I'll create a dummy implementation for demonstration purposes
-            int currentTransferCount = 10; // Replace with your logic
-            int totalTransferCount = 100; // Replace with your logic
-
-            if (currentTransferCount >= totalTransferCount) {
-                // Set property for successful batch detail
-            } else {
-                // Set property for unsuccessful batch detail
+            variables.put(PAGE_NO, pageNumber + 1);
+            // the outcomes go in a file and the job names it: as variables, a large hand-off's didn't fit one message
+            variables.remove(REQUEST_ID_STATUS_MAP);
+            variables.remove(REQUEST_ID_ERROR_MAP);
+            variables.remove(REQUEST_ID_PARTIES_MAP);
+            if (outcomes != null && !outcomes.isEmpty()) {
+                variables.put(HAND_OFF_OUTCOMES_FILE, uploadOutcomes((String) variables.get(FILE_NAME), exchange));
             }
-        } catch (Exception e) {
-            // Handle exception during API response handling
+
+            client.newCompleteCommand(job.getKey()).variables(variables).send().join();
+        }, JOB_TIMEOUT);
+
+    }
+
+    /** Writes the rows' outcomes to the bucket and returns the file's name; a failure fails the job, which is retried. */
+    private String uploadOutcomes(String subBatchFile, Exchange exchange) throws IOException {
+        String name = HandOffOutcomes.fileName(subBatchFile);
+        // in a directory of its own, deleted whether the upload worked or not: the file holds payers and payees
+        java.nio.file.Path dir = Files.createTempDirectory("outcomes");
+        File file = dir.resolve(name).toFile();
+        try {
+            Files.writeString(file.toPath(), HandOffOutcomes.json(objectMapper, (Map<?, ?>) exchange.getProperty(REQUEST_ID_STATUS_MAP),
+                    (Map<?, ?>) exchange.getProperty(REQUEST_ID_ERROR_MAP), (Map<?, ?>) exchange.getProperty(REQUEST_ID_PARTIES_MAP)),
+                    StandardCharsets.UTF_8);
+            return fileTransferService.uploadFile(file, bucketName);
+        } finally {
+            Files.deleteIfExists(file.toPath());
+            Files.deleteIfExists(dir);
         }
     }
-    private void uploadResultFile() {
-        // Logic for uploading result file
-        // Logic from direct:upload-result-file can be moved here
-        // I'll create a dummy implementation for demonstration purposes
-        boolean batchDetailSuccess = true; // Replace with your logic
-        if (batchDetailSuccess) {
-            downloadFile();
-            getTransactionArray();
-            String serverFileName = "ServerFile.txt"; // Replace with actual file name
-            String batchId = "12345"; // Replace with actual batch ID
-            String resultFile = String.format("Result_%s", serverFileName);
-            List<Transaction> transactionList = new ArrayList<>(); // Replace with your list of transactions
-            Map<String, String> requestIdStatusMap = new HashMap<>(); // Replace with your map
-            List<TransactionResult> transactionResultList = fetchTransactionResult(transactionList, requestIdStatusMap, batchId);
-            updateResultFile(resultFile, transactionResultList);
-            uploadFile(resultFile);
-        } else {
-            // Handle unsuccessful batch detail
-        }
-    }
-    private void downloadFile() {
-        // Logic for downloading file
-    }
-
-    private void getTransactionArray() {
-        // Logic for getting transaction array
-    }
-
-    private List<TransactionResult> fetchTransactionResult(List<Transaction> transactionList, Map<String, String> requestIdStatusMap, String batchId) {
-        List<TransactionResult> transactionResultList = new ArrayList<>();
-        // Logic for fetching transaction result
-        return transactionResultList;
-    }
-
-    private void updateResultFile(String resultFile, List<TransactionResult> transactionResultList) {
-        // Logic for updating result file
-    }
-
-    private void uploadFile(String resultFile) {
-        // Logic for uploading file
-    }
-
 }

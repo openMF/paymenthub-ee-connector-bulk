@@ -39,6 +39,15 @@ public class OperationsAppTokens {
 
     /** A bearer token for {@code tenant}. Throws IllegalStateException, naming the URL, if none is issued. */
     public String accessToken(String tenant) {
+        return accessToken(tenant, properties.authUrl(), properties.username(), properties.password());
+    }
+
+    /** A bearer token for a bank's hand-off target: its tenant, at its operations app, with its credentials (PHEE-486). */
+    public String accessToken(HandOffTargets.Target target) {
+        return accessToken(target.tenant(), target.authUrl(), target.username(), target.password());
+    }
+
+    private String accessToken(String tenant, String url, String username, String password) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
         headers.set("Platform-TenantId", tenant);
@@ -47,10 +56,9 @@ public class OperationsAppTokens {
         form.add("grant_type", "password");
         form.add("client_id", CLIENT_ID);
         form.add("client_secret", "");
-        form.add("username", properties.username());
-        form.add("password", properties.password());
+        form.add("username", username);
+        form.add("password", password);
 
-        String url = properties.authUrl();
         try {
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.POST, new HttpEntity<>(form, headers),
                     String.class);

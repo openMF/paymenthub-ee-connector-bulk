@@ -44,4 +44,22 @@ class BatchTransferWorkerCsvTest {
             assertThat(row.getNote()).isEqualTo("note");
         });
     }
+
+    @Test
+    void theHandOffFileHasTheIntakeColumnsOnly_andTheRowsUnchanged() throws Exception {
+        CsvMapper csvMapper = new CsvMapper();
+        List<Transaction> rows = BatchTransferWorker.parseCsv(csvMapper, BULK_PROCESSOR_CSV);
+
+        String handOff = BatchTransferWorker.handOffCsv(csvMapper, rows);
+
+        String[] lines = handOff.split("\n");
+        assertThat(lines[0]).isEqualTo(String.join(",", BatchTransferWorker.INTAKE_COLUMNS));
+        assertThat(lines).hasSize(3);
+        List<Transaction> back = BatchTransferWorker.parseCsv(csvMapper, handOff);
+        assertThat(back.get(0).getPaymentMode()).isEqualTo("CLOSEDLOOP");
+        assertThat(back.get(0).getNote()).isEqualTo("Payment to Amelia, with a comma");
+        assertThat(back.get(0).getRequestId()).isEqualTo("44fef1b2-5251-4d10-9f47-a309866f9f5d");
+        assertThat(back.get(1).getAmount()).isEqualTo("16.50");
+        assertThat(back.get(1).getBatchId()).isNull();
+    }
 }

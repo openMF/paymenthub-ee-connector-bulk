@@ -59,6 +59,17 @@ public abstract class BaseWorker {
                 .open();
     }
 
+    /** A worker whose jobs may run for {@code timeout} before Zeebe hands them to another worker. */
+    public void newWorker(Worker worker, JobHandler handler, java.time.Duration timeout) {
+        zeebeClient.newWorker()
+                .jobType(worker.getValue())
+                .handler(handler)
+                .name(worker.getValue())
+                .maxJobsActive(workerMaxJobs)
+                .timeout(timeout)
+                .open();
+    }
+
     /**
      * The value of a Zeebe variable the job cannot run without. A missing one fails the job with a message that names
      * it, rather than a NullPointerException that doesn't.
