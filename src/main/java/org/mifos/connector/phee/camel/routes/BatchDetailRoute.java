@@ -46,9 +46,6 @@ import static org.mifos.connector.phee.zeebe.ZeebeVariables.TRANSACTION_LIST;
 @Component
 public class BatchDetailRoute extends BaseRouteBuilder {
 
-    @Value("${config.completion-threshold-check.completion-threshold}")
-    private int completionThreshold;
-
     @Value("${tenant}")
     public String tenant;
 
