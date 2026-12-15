@@ -36,7 +36,6 @@ cloud:
 
 config:
   completion-threshold-check:
-    completion-threshold: 90
     max-retry-count: 10
     wait-timer: PT10S
   date-format: "yyyy-MM-dd'T'hh:mm:ssXXX"
