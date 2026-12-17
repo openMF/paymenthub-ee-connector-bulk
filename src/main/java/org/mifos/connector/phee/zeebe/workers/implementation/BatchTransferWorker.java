@@ -25,6 +25,7 @@ import org.mifos.connector.phee.schema.TransactionResult;
 import org.mifos.connector.phee.utils.Utils;
 import org.mifos.connector.phee.zeebe.workers.BaseWorker;
 import org.springframework.core.io.FileSystemResource;
+import org.mifos.connector.phee.utils.LocalFiles;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -181,8 +182,9 @@ public class BatchTransferWorker extends BaseWorker {
                 writeCsvToFile(handOffCsv, filePath);
                 Programme programme = Programme.from(variables);
                 String clientCorrelationId = handOffCorrelationId(programme.batchId(), fileName);
-                String batchId = invokeBatchTransactionApi(fileName, handOffCsv, filePath, clientCorrelationId, debulkingDfspId, payeeDfspId,
-                        programme);
+                // the hand-off file is the batch's payees and amounts: deleted once sent (PHEE-562)
+                String batchId = LocalFiles.deletingAfter(Paths.get(filePath), () -> invokeBatchTransactionApi(fileName, handOffCsv, filePath,
+                        clientCorrelationId, debulkingDfspId, payeeDfspId, programme));
                 logger.info("invokeBatchTransactionApi: {}", batchId);
                 if(!ObjectUtils.isEmpty(batchId)){
                     variables.put(INIT_BATCH_TRANSFER_SUCCESS, true);
@@ -221,10 +223,12 @@ public class BatchTransferWorker extends BaseWorker {
 
         try {
             csvWriter(transactionResultList, TransactionResult.class, csvMapper, true, resultFile);
+            fileTransferService.uploadFile(new File(resultFile), bucketName);
         } catch (IOException e) {
             throw new RuntimeException(e);
+        } finally {
+            LocalFiles.delete(Paths.get(resultFile)); // PHEE-562
         }
-        fileTransferService.uploadFile(new File(resultFile), bucketName);
     }
 
     private boolean isPaymentModeValid(String paymentMode) {
