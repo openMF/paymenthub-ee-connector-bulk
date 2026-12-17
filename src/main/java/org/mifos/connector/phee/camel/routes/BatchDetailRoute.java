@@ -97,8 +97,9 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                     logger.info("Calling operations-app batch detail: {} tenant: {}", url, tenantId);
                 })
                 .toD("${header.CamelHttpUri}")
-                .log("API Response from operations-app: ${body}")
-                .setProperty("apiResponse", body()) ; // Log the API response, you can modify this according to your needs
+                // the page lists payers, payees and amounts: only its status is logged (PHEE-562)
+                .log("operations-app batch detail answered HTTP ${header.CamelHttpResponseCode}")
+                .setProperty("apiResponse", body());
 
 
         from("direct:batch-detail-response-handler")
