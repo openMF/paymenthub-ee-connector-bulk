@@ -1,5 +1,6 @@
 package org.mifos.connector.phee.camel.routes;
 
+import org.mifos.connector.phee.utils.LocalFiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.camel.Exchange;
 import org.apache.camel.LoggingLevel;
@@ -96,8 +97,9 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                     logger.info("Calling operations-app batch detail: {} tenant: {}", url, tenantId);
                 })
                 .toD("${header.CamelHttpUri}")
-                .log("API Response from operations-app: ${body}")
-                .setProperty("apiResponse", body()) ; // Log the API response, you can modify this according to your needs
+                // the page lists payers, payees and amounts: only its status is logged (PHEE-562)
+                .log("operations-app batch detail answered HTTP ${header.CamelHttpResponseCode}")
+                .setProperty("apiResponse", body());
 
 
         from("direct:batch-detail-response-handler")
@@ -108,9 +110,10 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                 .log(LoggingLevel.INFO, "Batch detail request successful")
                 .process(exchange -> {
                     String apiResponse = exchange.getProperty("apiResponse", String.class);
-                    logger.info(apiResponse);
                     BatchDetailResponse batchDetailResponse = objectMapper.readValue(apiResponse, BatchDetailResponse.class);
-                    logger.info(batchDetailResponse.toString());
+                    // the page lists payers, payees and amounts: it was logged whole at INFO (PHEE-562)
+                    logger.debug("batch detail page {}: {} transfers", exchange.getProperty(PAGE_NO),
+                            batchDetailResponse.getContent() == null ? 0 : batchDetailResponse.getContent().size());
 
                     int pageNo = Integer.parseInt(exchange.getProperty(PAGE_NO, String.class));
                     int currentTransferCount = exchange.getProperty(CURRENT_TRANSACTION_COUNT)!=null ?
@@ -212,6 +215,10 @@ public class BatchDetailRoute extends BaseRouteBuilder {
                     String batchId = exchange.getProperty(BATCH_ID, String.class);
                     String resultFile = String.format("Result_%s", serverFileName);
                     List<Transaction> transactionList = exchange.getProperty(TRANSACTION_LIST, List.class);
+                    // the downloaded batch file has been read: it holds payers and payees, so it isn't left on disk
+                    // (PHEE-562); the result file is deleted after its upload (direct:delete-local-file)
+                    String downloaded = exchange.getProperty(LOCAL_FILE_PATH, String.class);
+                    LocalFiles.delete(downloaded == null ? null : java.nio.file.Paths.get(downloaded));
                     Object property = exchange.getProperty(REQUEST_ID_STATUS_MAP);
                     Map<String, String> requestIdStatusMap = (Map<String, String>) property;
                     Map<String, String> requestIdErrorMap = exchange.getProperty(REQUEST_ID_ERROR_MAP) == null ? Map.of()
